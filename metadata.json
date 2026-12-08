@@ -1,0 +1,6 @@
+{
+  "name": "Istanbul Golden Hour — 3D Open World",
+  "description": "Modular 3D WebGL2 open-world game set in real-world Karaköy & Galata, Istanbul, featuring custom avatars, drivable taxis, Bosphorus shaders, and a JSON-driven mission engine.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
