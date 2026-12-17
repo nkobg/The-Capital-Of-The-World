@@ -212,7 +212,11 @@ function run() {
     if (e.repeat) return
     if (e.code === 'KeyM') map()
     if (e.code === 'KeyJ') album()
-    if (e.code === 'Escape') settings()
+    if (e.code === 'Escape') {
+      // Don't let the native dialog consume this same key as a close request.
+      e.preventDefault()
+      settings()
+    }
     if (['KeyE', 'Space'].includes(e.code)) {
       e.preventDefault()
       interact()
