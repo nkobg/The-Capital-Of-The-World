@@ -1,4 +1,4 @@
-import { Car, Hand, Zap } from 'lucide-react';
+import { Car, Ship, Hand, Zap } from 'lucide-react';
 import { PointerEvent as ReactPointerEvent, useRef, useState } from 'react';
 
 interface MobileTouchControlsProps {
@@ -7,6 +7,7 @@ interface MobileTouchControlsProps {
   onToggleTaxi: () => void;
   onInteract: () => void;
   inTaxi: boolean;
+  ship: boolean;
 }
 
 export function MobileTouchControls({
@@ -15,6 +16,7 @@ export function MobileTouchControls({
   onToggleTaxi,
   onInteract,
   inTaxi,
+  ship,
 }: MobileTouchControlsProps) {
   const padRef = useRef<HTMLDivElement | null>(null);
   const [knob, setKnob] = useState({ x: 0, y: 0 });
@@ -131,9 +133,9 @@ export function MobileTouchControls({
               ? 'bg-amber-500 text-stone-950 border-amber-300'
               : 'bg-stone-950/80 text-stone-200 border-white/20'
           }`}
-          aria-label="Enter or exit taxi"
+          aria-label={ship ? "Board or disembark" : "Enter or exit vehicle"}
         >
-          <Car className="w-5 h-5" />
+          {ship ? <Ship className="w-5 h-5" /> : <Car className="w-5 h-5" />}
         </button>
 
         <button

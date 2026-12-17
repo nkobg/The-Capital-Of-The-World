@@ -1,3 +1,4 @@
+import { districtSpawn, travelBounds } from './worldTravel';
 import * as THREE from 'three';
 import {
   AssetPackOptions,
@@ -60,6 +61,8 @@ export interface HudSnapshot {
   lng: number;
   inTaxi: boolean;
   inBoat?: boolean;
+  inFerry?: boolean;
+  ferryPier?: { name: string; x: number; z: number; yaw: number };
   isSwimming?: boolean;
   speedKmh: number;
   activeMission: MissionDefinition | null;
@@ -154,6 +157,8 @@ export class IstanbulGameEngine {
   private heldKeys = new Set<string>();
   private virtualMove = { x: 0, y: 0 };
   private virtualSprint = false;
+  private snapCamera = true;
+  private limits = travelBounds(undefined, MAP_CONFIG.center);
   private camYaw = Math.PI * 0.85;
   private camPitch = 0.16;
   private camDistance = 4.35;
@@ -315,15 +320,12 @@ export class IstanbulGameEngine {
     districtName: string,
     forceRefresh = false,
   ): Promise<void> {
-    const isKarakoy =
-      Math.hypot(center.lat - 41.0256, center.lng - 28.9744) < 0.012;
 
     // When playing on the continuous 12.5 km TerraPrinter 3MF world, travel directly to the district!
     if (this.worldGroup && this.mapData?.is3mfWorld && !forceRefresh) {
+      this.ambientLife?.ferryTransport?.cancelRide();
       this.currentDistrictName = districtName;
-      const destWorld = isKarakoy
-        ? latLngToWorld({ lat: 41.0231, lng: 28.9749 }, this.currentCenter)
-        : latLngToWorld(center, this.currentCenter);
+      const destWorld = districtSpawn(center, this.currentCenter, true);
       const safeDest = pushOutOfWater(destWorld.x, destWorld.z);
       this.callbacks.onStatusToast(`Streaming Istanbul city chunks for ${districtName}...`);
       if (this.tileStreamer) {
@@ -350,6 +352,7 @@ export class IstanbulGameEngine {
         exactGroundHeightAt(this.playerPos.x - 2.2, this.playerPos.z + 1.2),
         this.playerPos.z + 1.2,
       );
+      this.snapCamera = true;
       this.playerRig.root.position.copy(this.playerPos);
       this.partnerRig.root.position.copy(this.partnerPos);
       this.syncMissionBeacon();
@@ -383,11 +386,8 @@ export class IstanbulGameEngine {
     this.syncBlueprintWaterUniforms();
     this.scene.add(this.worldGroup);
 
-    const startWorld = isKarakoy
-      ? latLngToWorld({ lat: 41.0231, lng: 28.9749 }, this.currentCenter)
-      : data.is3mfWorld
-        ? latLngToWorld(center, this.currentCenter)
-        : { x: 0, z: 6 };
+    this.limits = travelBounds(data.terraManifest?.bounds, this.currentCenter);
+    const startWorld = districtSpawn(center, this.currentCenter, !!data.is3mfWorld);
     const safeStart = pushOutOfWater(startWorld.x, startWorld.z);
 
     if (this.tileStreamer) {
@@ -411,6 +411,7 @@ export class IstanbulGameEngine {
       exactGroundHeightAt(this.playerPos.x - 2.2, this.playerPos.z + 1.2),
       this.playerPos.z + 1.2,
     );
+    this.snapCamera = true;
     this.playerRig.root.position.copy(this.playerPos);
     this.partnerRig.root.position.copy(this.partnerPos);
 
@@ -562,6 +563,7 @@ export class IstanbulGameEngine {
   }
 
   public setMode(mode: GameMode) {
+    if (this.mode === 'title' && mode === 'playing') this.snapCamera = true;
     this.mode = mode;
     if (mode === 'playing') {
       gameAudio.unlock();
@@ -599,9 +601,10 @@ export class IstanbulGameEngine {
     this.pushHudSnapshot();
   }
 
-  public async teleportToWorldPoint(x: number, z: number, label?: string) {
-    const cx = THREE.MathUtils.clamp(x, -5400, 5400);
-    const cz = THREE.MathUtils.clamp(z, -5400, 5400);
+  public async teleportToWorldPoint(x: number, z: number, label?: string, lookYaw?: number) {
+    this.ambientLife?.ferryTransport?.cancelRide();
+    const cx = THREE.MathUtils.clamp(x, this.limits.minX, this.limits.maxX);
+    const cz = THREE.MathUtils.clamp(z, this.limits.minZ, this.limits.maxZ);
 
     if (this.currentTaxi) {
       this.currentTaxi.occupiedByPlayer = false;
@@ -619,6 +622,7 @@ export class IstanbulGameEngine {
       if (this.disposed) return;
     }
 
+    if (lookYaw !== undefined) this.camYaw = this.playerYaw = lookYaw;
     const waterSpot = isWaterAt(cx, cz);
     if (waterSpot) {
       this.playerSwimming = true;
@@ -637,6 +641,7 @@ export class IstanbulGameEngine {
       );
     }
 
+    this.snapCamera = true;
     this.playerRig.root.position.copy(this.playerPos);
     this.partnerRig.root.position.copy(this.partnerPos);
     this.pushHudSnapshot();
@@ -659,6 +664,33 @@ export class IstanbulGameEngine {
 
   public handleToggleTaxi() {
     if (this.mode !== 'playing' || !this.ambientLife) return;
+
+    const ferry = this.ambientLife.ferryTransport;
+    if (ferry?.isAboard) {
+      const shore = ferry.disembark();
+      if (!shore) {
+        this.callbacks.onStatusToast(`Next stop: ${ferry.destination} · Wait for the pier`);
+        return;
+      }
+      this.playerPos.set(shore.x, exactGroundHeightAt(shore.x, shore.z), shore.z);
+      this.resolveFootCollisions(this.playerPos);
+      this.playerPos.y = exactGroundHeightAt(this.playerPos.x, this.playerPos.z);
+      this.partnerPos.copy(this.playerPos);
+      this.playerSwimming = false;
+      this.snapCamera = true;
+      this.currentDistrictName = ferry.docks[ferry.dockIndex].name;
+      this.callbacks.onStatusToast(`Welcome to ${this.currentDistrictName}`);
+      this.pushHudSnapshot();
+      return;
+    }
+    if (!this.currentTaxi && !this.currentBoat && !this.playerSwimming &&
+        ferry?.tryBoard(this.playerPos.x, this.playerPos.z)) {
+      this.camYaw = ferry.pose.yaw + 0.85;
+      this.snapCamera = true;
+      this.callbacks.onStatusToast(`Paşabahçe · Next stop: ${ferry.destination}`);
+      this.pushHudSnapshot();
+      return;
+    }
 
     // 1. Disembark Cabin RIB boat if piloting
     if (this.currentBoat) {
@@ -757,6 +789,8 @@ export class IstanbulGameEngine {
       }
       return;
     }
+
+    if (this.ambientLife?.ferryTransport?.isAboard) return;
 
     // 1b. Seawall / Pier Climb-Out when swimming close to dry land
     if (this.playerSwimming) {
@@ -1039,8 +1073,15 @@ export class IstanbulGameEngine {
       this.startleToastCooldown = Math.max(0, this.startleToastCooldown - dt);
     }
 
+    const ride = this.ambientLife?.ferryTransport?.getPassengerPose();
     if (this.mode === 'playing') {
-      if (this.currentBoat) {
+      if (ride) {
+        this.playerPos.set(ride.x, ride.y, ride.z);
+        this.partnerPos.copy(this.playerPos);
+        this.playerYaw = ride.yaw;
+        this.playerRig.updateAnimation(dt, 0, false, true);
+        this.partnerRig.updateAnimation(dt, 0, false, true);
+      } else if (this.currentBoat) {
         this.stepBoating(dt, elapsed);
       } else if (this.currentTaxi) {
         this.stepDriving(dt, elapsed);
@@ -1051,7 +1092,7 @@ export class IstanbulGameEngine {
       // Check active mission arrival
       const mission = MISSIONS[this.activeMissionIndex];
       if (
-        mission &&
+        !ride && mission &&
         this.beaconGroup.visible &&
         !this.completedMissionIds.has(mission.id) &&
         this.activeMissionForGallery?.id !== mission.id
@@ -1075,19 +1116,19 @@ export class IstanbulGameEngine {
     this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 6, dt);
     this.camera.updateProjectionMatrix();
 
-    const dist = this.currentBoat
+    const dist = ride ? this.camDistance + 41 : this.currentBoat
       ? this.camDistance + 5.2
       : this.currentTaxi
         ? this.camDistance + 3.6
         : this.camDistance;
-    const heightOffset = this.currentBoat
+    const heightOffset = ride ? 3 : this.currentBoat
       ? 2.15
       : this.currentTaxi
         ? 1.85
         : this.playerSwimming
           ? 1.05
           : 1.48;
-    const shoulderOffset = this.currentTaxi || this.currentBoat ? 0 : 0.42;
+    const shoulderOffset = ride || this.currentTaxi || this.currentBoat ? 0 : 0.42;
     const rightX = -Math.cos(this.camYaw);
     const rightZ = Math.sin(this.camYaw);
     _camTarget.set(
@@ -1096,8 +1137,9 @@ export class IstanbulGameEngine {
       this.playerPos.z + rightZ * shoulderOffset,
     );
 
-    const horizDist = Math.cos(this.camPitch) * dist;
-    const vertDist = Math.sin(this.camPitch) * dist;
+    const pitch = ride ? Math.max(0.21, this.camPitch) : this.camPitch;
+    const horizDist = Math.cos(pitch) * dist;
+    const vertDist = Math.sin(pitch) * dist;
     _camIdeal.set(
       _camTarget.x - Math.sin(this.camYaw) * horizDist,
       _camTarget.y + vertDist,
@@ -1108,7 +1150,8 @@ export class IstanbulGameEngine {
     const terrainFloor = groundHeightAt(_camIdeal.x, _camIdeal.z) + 1.2;
     if (_camIdeal.y < terrainFloor) _camIdeal.y = terrainFloor;
 
-    const camAlpha = 1 - Math.exp(-9.5 * dt);
+    const camAlpha = this.snapCamera ? 1 : 1 - Math.exp(-9.5 * dt);
+    this.snapCamera = false;
     this.camera.position.lerp(_camIdeal, camAlpha);
     this.camera.lookAt(_camTarget);
 
@@ -1390,8 +1433,8 @@ export class IstanbulGameEngine {
 
   private resolveFootCollisions(pos: THREE.Vector3, allowWater = false) {
     const r = 0.72;
-    pos.x = THREE.MathUtils.clamp(pos.x, -5600, 5600);
-    pos.z = THREE.MathUtils.clamp(pos.z, -5600, 5600);
+    pos.x = THREE.MathUtils.clamp(pos.x, this.limits.minX, this.limits.maxX);
+    pos.z = THREE.MathUtils.clamp(pos.z, this.limits.minZ, this.limits.maxZ);
     if (!allowWater && isWaterAt(pos.x, pos.z)) {
       const safe = pushOutOfWater(pos.x, pos.z);
       pos.x = safe.x;
@@ -1483,9 +1526,16 @@ export class IstanbulGameEngine {
       : 0;
     const gps = worldToLatLng(this.playerPos.x, this.playerPos.z, this.currentCenter);
 
+    const ferry = this.ambientLife?.ferryTransport;
+    const boarding = ferry?.boardingAt(this.playerPos.x, this.playerPos.z);
+    const pier = ferry?.docks[ferry.state === 'docked' ? ferry.dockIndex : 1 - ferry.dockIndex];
     let promptLabel: string | null = null;
     if (this.dialogueQueue.length > 0) {
       promptLabel = 'Space · Next Line';
+    } else if (ferry?.isAboard) {
+      promptLabel = ferry.state === 'docked'
+        ? `E · Step ashore at ${ferry.docks[ferry.dockIndex].name} · ${Math.ceil(ferry.departureIn)}s`
+        : `Paşabahçe · Next stop: ${ferry.destination}`;
     } else if (this.currentBoat) {
       promptLabel = 'E · Disembark Boat   H · Horn';
     } else if (this.currentTaxi) {
@@ -1501,7 +1551,9 @@ export class IstanbulGameEngine {
         const nearTaxi = this.findNearestTaxi(5.8);
         const nearCart = this.findNearestSimitCart(4.2);
         const nearCat = this.findNearestCat(3.8);
-        if (nearBoat && (!nearTaxi || Math.hypot(nearBoat.position.x - this.playerPos.x, nearBoat.position.z - this.playerPos.z) < Math.hypot(nearTaxi.position.x - this.playerPos.x, nearTaxi.position.z - this.playerPos.z))) {
+        if (boarding) {
+          promptLabel = `E · Ferry to ${boarding.destination} · ${Math.ceil(boarding.departureIn)}s`;
+        } else if (nearBoat && (!nearTaxi || Math.hypot(nearBoat.position.x - this.playerPos.x, nearBoat.position.z - this.playerPos.z) < Math.hypot(nearTaxi.position.x - this.playerPos.x, nearTaxi.position.z - this.playerPos.z))) {
           promptLabel = 'E · Board Cabin RIB Boat';
         } else if (nearTaxi) promptLabel = 'E · Drive Istanbul Taxi';
         else if (nearCart) promptLabel = 'Space · Buy Warm Simit (₺15)';
@@ -1512,7 +1564,10 @@ export class IstanbulGameEngine {
       }
     }
 
-    const activeSpeed = this.currentBoat
+    if (!promptLabel && pier && Math.hypot(pier.shore.x - this.playerPos.x, pier.shore.z - this.playerPos.z) < 6) {
+      promptLabel = `Waiting for Paşabahçe · ${pier.name}`;
+    }
+    const activeSpeed = ferry?.isAboard ? ferry.speed : this.currentBoat
       ? this.currentBoat.speed
       : this.currentTaxi
         ? this.currentTaxi.speed
@@ -1528,6 +1583,8 @@ export class IstanbulGameEngine {
       lng: gps.lng,
       inTaxi: Boolean(this.currentTaxi),
       inBoat: Boolean(this.currentBoat),
+      inFerry: ferry?.isAboard,
+      ferryPier: pier && !ferry?.isAboard ? { name: pier.name, ...pier.shore, yaw: pier.yaw } : undefined,
       isSwimming: this.playerSwimming,
       speedKmh: Math.round(Math.abs(activeSpeed) * 3.6),
       activeMission: mission,
@@ -1538,7 +1595,7 @@ export class IstanbulGameEngine {
       waypointDistanceM: wpDist,
       promptLabel,
       mapSource: this.mapData?.source ?? 'curated-geojson',
-      districtName: this.currentDistrictName,
+      districtName: ferry?.isAboard ? 'Karaköy ↔ Eminönü' : this.currentDistrictName,
       osmBuildingCount: this.mapData?.buildings.length ?? 0,
       osmRoadCount: this.mapData?.roads.length ?? 0,
       osmParkCount: this.mapData?.parks.length ?? 0,

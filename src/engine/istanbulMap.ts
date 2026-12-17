@@ -12,7 +12,6 @@ import {
   createSandyShoreMoundAsset,
   DEFAULT_ASSET_PACK_OPTIONS,
 } from '../assets-pack/istanbulAssetPack';
-import { loadNormalizedLandmarkGlb } from '../assets-pack/landmarkGlbLoader';
 import { GpsCoordinate, MAP_CONFIG } from '../config/gameConfig';
 import { buildCivilEngineeredStreetNetwork } from './civilRoadNetwork';
 import {
@@ -46,7 +45,6 @@ import {
   WorldPoint,
 } from './istanbulRealGeo';
 import {
-  HERO_LANDMARK_SPOTS,
   loadTerra3mfColliders,
   loadTerra3mfManifest,
   Map3mfTileStreamer,
@@ -388,33 +386,27 @@ export async function loadIstanbulMapData(
   center: GpsCoordinate = MAP_CONFIG.center,
   forceRefresh = false,
 ): Promise<IstanbulMapData> {
-  const [, terraManifest, terraColliderData] = await Promise.all([
+  const [terraDem, loadedManifest, terraColliderData] = await Promise.all([
     loadTerraPrinterDem(),
     loadTerra3mfManifest(),
     loadTerra3mfColliders(),
   ]);
 
-  // Keep world frame pinned to 3MF origin (41.0256, 28.9744) whenever TerraPrinter 3MF map is active
-  const mapOrigin = terraManifest ? MAP_CONFIG.center : center;
+  // Source geometry requires its DEM, mask and origin as one coherent world.
+  const terraManifest = terraDem?.worldSpaceY && terraDem.waterMask ? loadedManifest : null;
+  if (terraManifest) center = { ...terraManifest.origin };
+  const mapOrigin = center;
   const baseData = generateCuratedIstanbulBlocks(mapOrigin);
 
   const attach3mfMetadata = (data: IstanbulMapData): IstanbulMapData => {
     if (!terraManifest) return data;
     const gt = terraManifest.galataTower;
-    const copperSpot = HERO_LANDMARK_SPOTS.copperShop;
-    const endemSpot = HERO_LANDMARK_SPOTS.endemTvTower;
     const mergedColliders = terraColliderData
       ? [
           ...terraColliderData.colliders.filter((c) => {
             const cx = (c.minX + c.maxX) * 0.5;
             const cz = (c.minZ + c.maxZ) * 0.5;
-            if (Math.hypot(cx - gt.x, cz - gt.z) < Math.max(17, gt.radiusM + 8)) return false;
-            if (Math.hypot(cx - copperSpot.x, cz - copperSpot.z) < copperSpot.clearRadiusM) return false;
-            if (Math.hypot(cx - endemSpot.x, cz - endemSpot.z) < endemSpot.clearRadiusM) return false;
-            // Keep Karaköy street spawn (+42, +277.8) clear of minor grid edge boxes
-            if (42 > c.minX - 4.5 && 42 < c.maxX + 4.5 && 277.8 > c.minZ - 4.5 && 277.8 < c.maxZ + 4.5) {
-              return false;
-            }
+            if (Math.hypot(cx - gt.x, cz - gt.z) < gt.radiusM) return false;
             return true;
           }),
           {
@@ -692,12 +684,7 @@ export function buildIstanbulWorldMesh(
     set3mfGroundRaycaster(null);
   }
 
-  const externalDisposers: Array<() => void> = [];
-  let worldDisposed = false;
-
   worldGroup.userData.disposeAssetPack = () => {
-    worldDisposed = true;
-    for (const d of externalDisposers) d();
     set3mfGroundRaycaster(null);
     tileStreamer?.dispose();
     mats.dispose();
@@ -770,16 +757,9 @@ export function buildIstanbulWorldMesh(
       });
     }
 
-    // Place Karakoy Ferry Terminal right on the actual 3MF shoreline edge seated cleanly at ground elevation
-    const pierShore = probeShorelineEdge(78, 350, 0, 1, 220);
-    const pierPos3mf = pierShore
-      ? { x: pierShore.landX, z: pierShore.landZ }
-      : pushOutOfWater(78, 438);
-    const pierY = Math.max(0.2, groundHeightAt(pierPos3mf.x, pierPos3mf.z) - 0.8);
-    const pier = createFerryTerminalAsset(mats);
-    pier.position.set(pierPos3mf.x, pierY, pierPos3mf.z);
-    pier.rotation.y = pierShore ? pierShore.yawTowardWater + Math.PI * 0.5 : 0.25;
-    worldGroup.add(pier);
+    // The 3MF shoreline already supplies the walkable quay. The fallback
+    // terminal's raised 54 m deck would bury passengers and the RIB moorings.
+    // AmbientIstanbulLife adds a gangway at each actual landing instead.
 
     for (const br of mapData.bridges) {
       if (br.id === 'galata-bridge') {
@@ -793,15 +773,8 @@ export function buildIstanbulWorldMesh(
       }
     }
 
-    const bospBridgePos3mf = latLngToWorld({ lat: 41.0454, lng: 29.0338 }, mapData.center);
-    const bridge3mf = createBosphorusSuspensionBridgeAsset();
-    bridge3mf.position.set(
-      THREE.MathUtils.clamp(bospBridgePos3mf.x, -1800, 1800),
-      0,
-      THREE.MathUtils.clamp(bospBridgePos3mf.z, -1800, 1800),
-    );
-    bridge3mf.rotation.y = -0.58;
-    worldGroup.add(bridge3mf);
+    // Do not clamp a distant Bosphorus bridge into the Karaköy neighbourhood.
+    // The converted source, not a displaced miniature, defines this world's skyline.
 
     for (const lm of getTerraPrinterLandmarks()) {
       if (lm.kind !== 'lighthouse') continue;
@@ -832,74 +805,10 @@ export function buildIstanbulWorldMesh(
       }
     }
 
-    // Place Antique Copper Shop GLB right near Karakoy spawn plaza on dedicated cleared lot (24m SW of spawn)
-    const copperPos = HERO_LANDMARK_SPOTS.copperShop;
-    void loadNormalizedLandmarkGlb('/assets/landmarks/copper_shop.glb', 8.8, 0.35)
-      .then((loaded) => {
-        if (worldDisposed) {
-          loaded.dispose();
-          return;
-        }
-        const cy = groundHeightAt(copperPos.x, copperPos.z);
-        const plinth = new THREE.Mesh(
-          new THREE.BoxGeometry(13.5, 4.2, 12.5),
-          mats.promenadeStone,
-        );
-        plinth.position.set(copperPos.x, cy - 2.05, copperPos.z);
-        plinth.rotation.y = 0.68;
-        plinth.receiveShadow = true;
-        worldGroup.add(plinth);
+    // Unlocated decorative shop assets must not overwrite source building lots.
 
-        loaded.group.position.set(copperPos.x, cy, copperPos.z);
-        loaded.group.rotation.y = 0.68;
-        worldGroup.add(loaded.group);
-        tileStreamer?.registerExternalSolidObject(loaded.group);
-        propColliders.push({ x: copperPos.x, z: copperPos.z, radius: 5.2, maxY: cy + 10 });
-        externalDisposers.push(loaded.dispose);
-      })
-      .catch((err) => {
-        console.warn('Failed to load copper_shop.glb:', err);
-      });
-
-    // Place Endem TV Tower GLB on visible Beyoğlu / Cihangir hillside ridge overlooking Karaköy & Galata
-    const endemPos = HERO_LANDMARK_SPOTS.endemTvTower;
-    void loadNormalizedLandmarkGlb('/assets/landmarks/endem_tv_tower.glb', 168, 2.0)
-      .then((loaded) => {
-        if (worldDisposed) {
-          loaded.dispose();
-          return;
-        }
-        const ey = groundHeightAt(endemPos.x, endemPos.z);
-        const basePad = new THREE.Mesh(
-          new THREE.CylinderGeometry(14, 17, 10, 18),
-          mats.promenadeStone,
-        );
-        basePad.position.set(endemPos.x, ey - 4.2, endemPos.z);
-        basePad.receiveShadow = true;
-        worldGroup.add(basePad);
-
-        loaded.group.position.set(endemPos.x, ey, endemPos.z);
-        worldGroup.add(loaded.group);
-        tileStreamer?.registerExternalSolidObject(loaded.group);
-        propColliders.push({ x: endemPos.x, z: endemPos.z, radius: 11.5, maxY: ey + 170 });
-        externalDisposers.push(loaded.dispose);
-      })
-      .catch((err) => {
-        console.warn('Failed to load endem_tv_tower.glb:', err);
-      });
-
-    // Place iconic Istanbul mosques at verified waterfront / peninsula sites for skyline depth
-    for (const [mx, mz, yaw, scale] of [
-      [-125, 745, 0.15, 0.92], // Eminönü Yeni Camii across Galata Bridge
-      [255, 195, -0.45, 0.78], // Nusretiye / Tophane Mosque
-    ] as Array<[number, number, number, number]>) {
-      if (!isWaterAt(mx, mz)) {
-        const mq = createOttomanMosqueAsset(mats, scale);
-        mq.position.set(mx, Math.max(1.2, groundHeightAt(mx, mz) - 0.6), mz);
-        mq.rotation.y = yaw;
-        worldGroup.add(mq);
-      }
-    }
+    // Endem TV Tower is in Beylikdüzü, outside this source map; do not
+    // transplant it onto the Beyoğlu ridge. Mosques use their source footprints.
 
     return worldGroup;
   }

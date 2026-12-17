@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { TerrainBuildingStreamer } from './terrainBuildings';
+import { sampleTerrainTriangle } from './terrainRaster';
 import type { createIstanbulMaterialLibrary } from '../assets-pack/istanbulAssetPack';
 import { createTurkishArchitecturePbrAtlas } from '../assets-pack/pbrTextureForge';
 import {
@@ -8,11 +10,6 @@ import {
   isWaterAt,
   latLngToWorld,
 } from './istanbulRealGeo';
-
-export const HERO_LANDMARK_SPOTS = {
-  copperShop: { x: 24, z: 294, clearRadiusM: 11 },
-  endemTvTower: { x: 215, z: -245, clearRadiusM: 16 },
-} as const;
 
 export interface Terra3mfTileMeta {
   id: string;
@@ -88,354 +85,16 @@ interface ChunkData {
   centerX: number;
   centerZ: number;
   group: THREE.Group;
-  lod0Group: THREE.Group;
-  lod1Group: THREE.Group;
   colliders: BuildingColliderBox[];
   geometries: THREE.BufferGeometry[];
 }
 
 const CHUNK_SIZE_M = 200;
 const TERRAIN_SEGS = 42;
-const LOD_DETAIL_DIST_M = 310;
 const WALL_RAY_DIRS: THREE.Vector3[] = Array.from({ length: 8 }, (_, idx) => {
   const a = (idx / 8) * Math.PI * 2;
   return new THREE.Vector3(Math.cos(a), 0, Math.sin(a));
 });
-
-type IstanbulDistrictStyle =
-  | 'karakoy-arcade'
-  | 'galata-cumba'
-  | 'pera-mansard'
-  | 'ottoman-masonry';
-
-const BUILDING_PALETTE: Array<[number, number, number]> = [
-  [0.92, 0.88, 0.81], // Beyoglu warm limestone
-  [0.88, 0.84, 0.77], // Aged cream stucco
-  [0.85, 0.74, 0.62], // Warm Levant sandstone
-  [0.82, 0.64, 0.56], // Historic dusty terracotta wash
-  [0.84, 0.86, 0.85], // Galata cool stone grey
-  [0.89, 0.80, 0.66], // Golden-ochre Levantine plaster
-];
-
-const ROOF_PALETTE: Array<[number, number, number]> = [
-  [0.78, 0.44, 0.34], // Classic Alaturka barrel clay
-  [0.72, 0.39, 0.30], // Weathered burnt sienna clay
-  [0.52, 0.54, 0.57], // Slate / lead hip roof
-];
-
-function hashBuilding(x: number, z: number): number {
-  const ix = Math.floor(x * 13.7);
-  const iz = Math.floor(z * 17.3);
-  let h = (ix * 374761393 + iz * 668265263) | 0;
-  h = ((h ^ (h >> 13)) * 1274126177) | 0;
-  return ((h ^ (h >> 16)) >>> 0) / 4294967296;
-}
-
-class MeshGeometryBatcher {
-  private positions: number[] = [];
-  private normals: number[] = [];
-  private colors: number[] = [];
-  private indices: number[] = [];
-  private vertCount = 0;
-
-  private pushVertex(
-    x: number,
-    y: number,
-    z: number,
-    nx: number,
-    ny: number,
-    nz: number,
-    r: number,
-    g: number,
-    b: number,
-  ): number {
-    this.positions.push(x, y, z);
-    this.normals.push(nx, ny, nz);
-    this.colors.push(
-      Math.max(0, Math.min(255, Math.round(r * 255))),
-      Math.max(0, Math.min(255, Math.round(g * 255))),
-      Math.max(0, Math.min(255, Math.round(b * 255))),
-    );
-    return this.vertCount++;
-  }
-
-  public addTri(
-    p0: [number, number, number],
-    p1: [number, number, number],
-    p2: [number, number, number],
-    r: number,
-    g: number,
-    b: number,
-  ) {
-    const ux = p1[0] - p0[0];
-    const uy = p1[1] - p0[1];
-    const uz = p1[2] - p0[2];
-    const vx = p2[0] - p0[0];
-    const vy = p2[1] - p0[1];
-    const vz = p2[2] - p0[2];
-    let nx = uy * vz - uz * vy;
-    let ny = uz * vx - ux * vz;
-    let nz = ux * vy - uy * vx;
-    const len = Math.hypot(nx, ny, nz) || 1;
-    nx /= len;
-    ny /= len;
-    nz /= len;
-
-    const i0 = this.pushVertex(p0[0], p0[1], p0[2], nx, ny, nz, r, g, b);
-    const i1 = this.pushVertex(p1[0], p1[1], p1[2], nx, ny, nz, r, g, b);
-    const i2 = this.pushVertex(p2[0], p2[1], p2[2], nx, ny, nz, r, g, b);
-    this.indices.push(i0, i1, i2);
-  }
-
-  public addQuad(
-    p0: [number, number, number],
-    p1: [number, number, number],
-    p2: [number, number, number],
-    p3: [number, number, number],
-    r: number,
-    g: number,
-    b: number,
-  ) {
-    const ux = p1[0] - p0[0];
-    const uy = p1[1] - p0[1];
-    const uz = p1[2] - p0[2];
-    const vx = p2[0] - p0[0];
-    const vy = p2[1] - p0[1];
-    const vz = p2[2] - p0[2];
-    let nx = uy * vz - uz * vy;
-    let ny = uz * vx - ux * vz;
-    let nz = ux * vy - uy * vx;
-    const len = Math.hypot(nx, ny, nz) || 1;
-    nx /= len;
-    ny /= len;
-    nz /= len;
-
-    const i0 = this.pushVertex(p0[0], p0[1], p0[2], nx, ny, nz, r, g, b);
-    const i1 = this.pushVertex(p1[0], p1[1], p1[2], nx, ny, nz, r, g, b);
-    const i2 = this.pushVertex(p2[0], p2[1], p2[2], nx, ny, nz, r, g, b);
-    const i3 = this.pushVertex(p3[0], p3[1], p3[2], nx, ny, nz, r, g, b);
-    this.indices.push(i0, i1, i2, i0, i2, i3);
-  }
-
-  public addBox(
-    minX: number,
-    maxX: number,
-    minY: number,
-    maxY: number,
-    minZ: number,
-    maxZ: number,
-    r: number,
-    g: number,
-    b: number,
-    includeTop = true,
-    includeBottom = false,
-  ) {
-    // +Z front
-    this.addQuad(
-      [minX, minY, maxZ],
-      [maxX, minY, maxZ],
-      [maxX, maxY, maxZ],
-      [minX, maxY, maxZ],
-      r,
-      g,
-      b,
-    );
-    // -Z back
-    this.addQuad(
-      [maxX, minY, minZ],
-      [minX, minY, minZ],
-      [minX, maxY, minZ],
-      [maxX, maxY, minZ],
-      r,
-      g,
-      b,
-    );
-    // +X right
-    this.addQuad(
-      [maxX, minY, maxZ],
-      [maxX, minY, minZ],
-      [maxX, maxY, minZ],
-      [maxX, maxY, maxZ],
-      r,
-      g,
-      b,
-    );
-    // -X left
-    this.addQuad(
-      [minX, minY, minZ],
-      [minX, minY, maxZ],
-      [minX, maxY, maxZ],
-      [minX, maxY, minZ],
-      r,
-      g,
-      b,
-    );
-    if (includeTop) {
-      this.addQuad(
-        [minX, maxY, maxZ],
-        [maxX, maxY, maxZ],
-        [maxX, maxY, minZ],
-        [minX, maxY, minZ],
-        r,
-        g,
-        b,
-      );
-    }
-    if (includeBottom) {
-      this.addQuad(
-        [minX, minY, minZ],
-        [maxX, minY, minZ],
-        [maxX, minY, maxZ],
-        [minX, minY, maxZ],
-        r * 0.85,
-        g * 0.85,
-        b * 0.85,
-      );
-    }
-  }
-
-  public addHippedRoof(
-    minX: number,
-    maxX: number,
-    baseY: number,
-    topY: number,
-    minZ: number,
-    maxZ: number,
-    r: number,
-    g: number,
-    b: number,
-  ) {
-    const cx = (minX + maxX) * 0.5;
-    const cz = (minZ + maxZ) * 0.5;
-    const wx = maxX - minX;
-    const wz = maxZ - minZ;
-    const ridgeHalfX = wx > wz ? Math.max(0.2, (wx - wz * 0.65) * 0.5) : 0.25;
-    const ridgeHalfZ = wz >= wx ? Math.max(0.2, (wz - wx * 0.65) * 0.5) : 0.25;
-
-    const rMinX = cx - ridgeHalfX;
-    const rMaxX = cx + ridgeHalfX;
-    const rMinZ = cz - ridgeHalfZ;
-    const rMaxZ = cz + ridgeHalfZ;
-
-    this.addQuad([minX, baseY, maxZ], [maxX, baseY, maxZ], [rMaxX, topY, rMaxZ], [rMinX, topY, rMaxZ], r, g, b);
-    this.addQuad([maxX, baseY, minZ], [minX, baseY, minZ], [rMinX, topY, rMinZ], [rMaxX, topY, rMinZ], r, g, b);
-    this.addQuad([maxX, baseY, maxZ], [maxX, baseY, minZ], [rMaxX, topY, rMinZ], [rMaxX, topY, rMaxZ], r, g, b);
-    this.addQuad([minX, baseY, minZ], [minX, baseY, maxZ], [rMinX, topY, rMaxZ], [rMinX, topY, rMinZ], r, g, b);
-    this.addQuad(
-      [rMinX, topY, rMaxZ],
-      [rMaxX, topY, rMaxZ],
-      [rMaxX, topY, rMinZ],
-      [rMinX, topY, rMinZ],
-      r * 0.92,
-      g * 0.92,
-      b * 0.92,
-    );
-  }
-
-  /**
-   * French-Levantine double-pitched Mansard roof characteristic of 19th-century Pera / Beyoglu apartman blocks.
-   */
-  public addMansardRoof(
-    minX: number,
-    maxX: number,
-    baseY: number,
-    midY: number,
-    topY: number,
-    minZ: number,
-    maxZ: number,
-    r: number,
-    g: number,
-    b: number,
-  ) {
-    const inset1 = Math.min(0.95, Math.min(maxX - minX, maxZ - minZ) * 0.14);
-    const mMinX = minX + inset1;
-    const mMaxX = maxX - inset1;
-    const mMinZ = minZ + inset1;
-    const mMaxZ = maxZ - inset1;
-
-    // Steep lower zinc/slate skirt
-    this.addQuad([minX, baseY, maxZ], [maxX, baseY, maxZ], [mMaxX, midY, mMaxZ], [mMinX, midY, mMaxZ], r, g, b);
-    this.addQuad([maxX, baseY, minZ], [minX, baseY, minZ], [mMinX, midY, mMinZ], [mMaxX, midY, mMinZ], r, g, b);
-    this.addQuad([maxX, baseY, maxZ], [maxX, baseY, minZ], [mMaxX, midY, mMinZ], [mMaxX, midY, mMaxZ], r, g, b);
-    this.addQuad([minX, baseY, minZ], [minX, baseY, maxZ], [mMinX, midY, mMaxZ], [mMinX, midY, mMinZ], r, g, b);
-
-    // Upper shallow crown cap
-    this.addHippedRoof(mMinX, mMaxX, midY, topY, mMinZ, mMaxZ, r * 0.92, g * 0.92, b * 0.95);
-  }
-
-  /**
-   * Octagonal Ottoman lead-clad dome resting on a masonry drum.
-   */
-  public addOttomanDome(
-    cx: number,
-    baseY: number,
-    cz: number,
-    radius: number,
-    height: number,
-    r: number,
-    g: number,
-    b: number,
-  ) {
-    const segs = 8;
-    const drumH = height * 0.38;
-    const midH = height * 0.78;
-    for (let i = 0; i < segs; i++) {
-      const a0 = (i / segs) * Math.PI * 2;
-      const a1 = ((i + 1) / segs) * Math.PI * 2;
-      const c0 = Math.cos(a0);
-      const s0 = Math.sin(a0);
-      const c1 = Math.cos(a1);
-      const s1 = Math.sin(a1);
-
-      // Drum face
-      this.addQuad(
-        [cx + c0 * radius, baseY, cz + s0 * radius],
-        [cx + c1 * radius, baseY, cz + s1 * radius],
-        [cx + c1 * radius * 0.96, baseY + drumH, cz + s1 * radius * 0.96],
-        [cx + c0 * radius * 0.96, baseY + drumH, cz + s0 * radius * 0.96],
-        r * 1.06,
-        g * 1.04,
-        b * 1.0,
-      );
-      // Lower dome curve
-      this.addQuad(
-        [cx + c0 * radius * 0.96, baseY + drumH, cz + s0 * radius * 0.96],
-        [cx + c1 * radius * 0.96, baseY + drumH, cz + s1 * radius * 0.96],
-        [cx + c1 * radius * 0.56, baseY + midH, cz + s1 * radius * 0.56],
-        [cx + c0 * radius * 0.56, baseY + midH, cz + s0 * radius * 0.56],
-        r,
-        g,
-        b,
-      );
-      // Finial cone
-      this.addTri(
-        [cx + c0 * radius * 0.56, baseY + midH, cz + s0 * radius * 0.56],
-        [cx + c1 * radius * 0.56, baseY + midH, cz + s1 * radius * 0.56],
-        [cx, baseY + height, cz],
-        r * 0.94,
-        g * 0.94,
-        b * 0.96,
-      );
-    }
-  }
-
-  public build(): THREE.BufferGeometry | null {
-    if (this.positions.length === 0) return null;
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(this.positions, 3));
-    geo.setAttribute('normal', new THREE.Float32BufferAttribute(this.normals, 3));
-    const colAttr = new THREE.Uint8BufferAttribute(new Uint8Array(this.colors), 3, true);
-    geo.setAttribute('color', colAttr);
-    if (this.vertCount < 65535) {
-      geo.setIndex(new THREE.Uint16BufferAttribute(this.indices, 1));
-    } else {
-      geo.setIndex(new THREE.Uint32BufferAttribute(this.indices, 1));
-    }
-    geo.computeBoundingSphere();
-    geo.computeBoundingBox();
-    return geo;
-  }
-}
 
 export class Map3mfTileStreamer {
   public readonly root = new THREE.Group();
@@ -453,6 +112,7 @@ export class Map3mfTileStreamer {
   private terrainMaterial: THREE.MeshStandardMaterial;
   private ownedTextures: THREE.Texture[] = [];
   private disposed = false;
+  private sourceBuildings: TerrainBuildingStreamer;
 
   constructor(
     manifest: Terra3mfManifest,
@@ -491,6 +151,8 @@ export class Map3mfTileStreamer {
 
     this.buildingMaterial = this.createTurkishBuildingMaterial();
     this.terrainMaterial = this.createBlueprintTerrainMaterial();
+    this.sourceBuildings = TerrainBuildingStreamer.withMaterial(manifest.tiles, this.buildingMaterial);
+    this.root.add(this.sourceBuildings.root);
   }
 
   public registerExternalSolidObject(obj: THREE.Object3D) {
@@ -513,62 +175,19 @@ export class Map3mfTileStreamer {
   private indexColliders(colliders: BuildingColliderBox[]) {
     if (this.bucketsInitialized) return;
     this.bucketsInitialized = true;
-    const gt = this.manifest.galataTower;
-    const copperSpot = HERO_LANDMARK_SPOTS.copperShop;
-    const endemSpot = HERO_LANDMARK_SPOTS.endemTvTower;
-    const dedupMap = new Set<string>();
-    // Sort tallest/largest footprint buildings first so clean primary blocks win over narrow 3MF sub-slices
-    const sorted = [...colliders].sort((a, b) => {
-      const areaA = (a.maxX - a.minX) * (a.maxZ - a.minZ);
-      const areaB = (b.maxX - b.minX) * (b.maxZ - b.minZ);
-      return areaB - areaA;
-    });
-
-    for (const c of sorted) {
-      const w = c.maxX - c.minX;
-      const d = c.maxZ - c.minZ;
-      if (w < 2.8 || d < 2.8) continue;
-      // Skip elongated paper-thin perimeter wall slices
-      if (Math.max(w, d) / Math.min(w, d) > 8.5 && Math.min(w, d) < 3.6) continue;
-
-      const cx = (c.minX + c.maxX) * 0.5;
-      const cz = (c.minZ + c.maxZ) * 0.5;
-      // Keep rebuilt Galata Tower, Antique Copper Shop, Endem TV Tower & spawn plaza unobstructed
-      if (Math.hypot(cx - gt.x, cz - gt.z) < Math.max(17, gt.radiusM + 8)) continue;
-      if (Math.hypot(cx - copperSpot.x, cz - copperSpot.z) < copperSpot.clearRadiusM) continue;
-      if (Math.hypot(cx - endemSpot.x, cz - endemSpot.z) < endemSpot.clearRadiusM) continue;
-      if (42 > c.minX - 4.5 && 42 < c.maxX + 4.5 && 277.8 > c.minZ - 4.5 && 277.8 < c.maxZ + 4.5) {
-        continue;
-      }
-
-      // Deduplicate identical stacked boxes at the same footprint
-      const dedupKey = `${Math.round(cx * 0.5)},${Math.round(cz * 0.5)},${Math.round(w * 0.5)},${Math.round(d * 0.5)}`;
-      if (dedupMap.has(dedupKey)) continue;
-      dedupMap.add(dedupKey);
-
-      const chunkX = Math.floor(cx / CHUNK_SIZE_M);
-      const chunkZ = Math.floor(cz / CHUNK_SIZE_M);
-      const key = `${chunkX},${chunkZ}`;
-      let list = this.colliderBuckets.get(key);
-      if (!list) {
-        list = [];
-        this.colliderBuckets.set(key, list);
-      }
-
-      // Suppress smaller redundant overlapping 3MF fragment boxes inside an already accepted building volume
-      const cArea = w * d;
-      let redundant = false;
-      for (const existing of list) {
-        const ox = Math.max(0, Math.min(c.maxX, existing.maxX) - Math.max(c.minX, existing.minX));
-        const oz = Math.max(0, Math.min(c.maxZ, existing.maxZ) - Math.max(c.minZ, existing.minZ));
-        if (ox > 0 && oz > 0 && ox * oz > cArea * 0.52) {
-          redundant = true;
-          break;
+    for (const c of colliders) {
+      if (![c.minX, c.maxX, c.minZ, c.maxZ, c.maxY].every(Number.isFinite) ||
+          c.maxX <= c.minX || c.maxZ <= c.minZ) continue;
+      // Index every overlapped chunk, not just the centre. Otherwise a long or
+      // rotated building becomes non-solid when approached across a chunk seam.
+      for (let cz = Math.floor(c.minZ / CHUNK_SIZE_M); cz <= Math.floor(c.maxZ / CHUNK_SIZE_M); cz++) {
+        for (let cx = Math.floor(c.minX / CHUNK_SIZE_M); cx <= Math.floor(c.maxX / CHUNK_SIZE_M); cx++) {
+          const key = `${cx},${cz}`;
+          const list = this.colliderBuckets.get(key) ?? [];
+          list.push(c);
+          this.colliderBuckets.set(key, list);
         }
       }
-      if (redundant) continue;
-
-      list.push(c);
     }
   }
 
@@ -680,7 +299,7 @@ export class Map3mfTileStreamer {
 
           vec3 finalGround = mix(landCol, streetTex, roadBlend);
           finalGround = mix(finalGround, tramCol * 1.04, pierBlend * (1.0 - roadBlend * 0.5));
-          vec3 seabed = mix(vec3(0.68, 0.60, 0.44), vec3(0.14, 0.23, 0.28), smoothstep(-0.3, -2.1, vBpWorldPos.y));
+          vec3 seabed = mix(vec3(0.68, 0.60, 0.44), vec3(0.14, 0.23, 0.28), (1.0 - smoothstep(-2.1, -0.3, vBpWorldPos.y)));
           finalGround = mix(finalGround, seabed, bedBlend);
 
           diffuseColor.rgb = finalGround;`,
@@ -765,15 +384,14 @@ export class Map3mfTileStreamer {
           }
 
           vec2 computeArchFacadeUv(vec3 wp, vec3 wn, out float bandIndex) {
-            vec3 triAbs = abs(wn);
-            float useZPlane = step(triAbs.x, triAbs.z);
-            vec2 blockCell = floor(wp.xz / 16.0);
-            float seedA = triHash(blockCell);
-            float seedB = triHash(blockCell + vec2(3.7, 9.1));
-            bandIndex = floor(seedB * 4.0);
-            float wallUCoord = mix(wp.z, wp.x, useZPlane);
-            float u = fract(wallUCoord / 18.0 + seedA * 0.5);
-            float localV = clamp(fract(wp.y / 11.5), 0.03, 0.97);
+            // Project along the actual wall. A 16m world grid split windows
+            // partway across a facade and stretched diagonal streets.
+            vec2 n = wn.xz / max(length(wn.xz), 0.001);
+            float plane = floor(dot(n, wp.xz) * 0.5 + 0.5);
+            float seed = triHash(vec2(plane, floor(n.x * 8.0 + 0.5)));
+            bandIndex = floor(seed * 4.0);
+            float u = dot(wp.xz, vec2(n.y, -n.x)) / 14.0 + seed;
+            float localV = clamp(fract(wp.y / 6.6), 0.01, 0.99);
             float v = (bandIndex + localV) * 0.25;
             return vec2(u, v);
           }`,
@@ -781,11 +399,11 @@ export class Map3mfTileStreamer {
         .replace(
           '#include <map_fragment>',
           `#include <map_fragment>
-          vec3 triW = normalize(vTriWorldNormal);
+          vec3 triW = normalize(cross(dFdx(vTriWorldPos), dFdy(vTriWorldPos)));
+          if (dot(triW, vTriWorldNormal) < 0.0) triW = -triW;
           float fBand = 0.0;
           vec2 triFacadeUv = computeArchFacadeUv(vTriWorldPos, triW, fBand);
-          float blockSeed = triHash(floor(vTriWorldPos.xz / 16.0));
-          vec2 triRoofUv = vTriWorldPos.xz / 10.5 + blockSeed * 0.25;
+          vec2 triRoofUv = vTriWorldPos.xz / 10.5;
           float isRoofTri = smoothstep(0.45, 0.76, triW.y);
 
           float roughVal = texture2D(uFacadeRoughnessMap, triFacadeUv).g;
@@ -797,7 +415,7 @@ export class Map3mfTileStreamer {
           vec3 facadeTex = texture2D(uFacadeMap, triFacadeUv).rgb;
           vec2 innerUv = vec2(
             triFacadeUv.x - parallaxShift.x,
-            clamp((fract(vTriWorldPos.y / 11.5) - parallaxShift.y), 0.04, 0.96) * 0.25 + fBand * 0.25
+            clamp((fract(vTriWorldPos.y / 6.6) - parallaxShift.y), 0.04, 0.96) * 0.25 + fBand * 0.25
           );
           vec3 innerRoom = texture2D(uFacadeMap, innerUv).rgb * vec3(0.46, 0.52, 0.58);
           float fresnel = pow(1.0 - clamp(abs(dot(worldViewDir, triW)), 0.0, 1.0), 3.0);
@@ -892,455 +510,8 @@ export class Map3mfTileStreamer {
     terrainMesh.castShadow = false;
     group.add(terrainMesh);
 
-    const lod0Group = new THREE.Group();
-    const lod1Group = new THREE.Group();
-    lod0Group.name = `chunk-${key}-lod0`;
-    lod1Group.name = `chunk-${key}-lod1`;
-    group.add(lod0Group, lod1Group);
-
-    // 2. Regional Istanbul Architectural Remake with LOD0 (cumbas, balconies, pilasters, mansards, dormers, domes) + LOD1 silhouettes
-    let chunkColliders = this.colliderBuckets.get(key) ?? [];
-    if (
-      chunkColliders.length === 0 &&
-      (Math.abs(centerX) > 1050 || Math.abs(centerZ) > 1050) &&
-      Math.abs(centerX) < 3800 &&
-      Math.abs(centerZ) < 3800
-    ) {
-      const infill: BuildingColliderBox[] = [];
-      for (let gz = z0 + 18; gz < z0 + CHUNK_SIZE_M - 16; gz += 34) {
-        for (let gx = x0 + 18; gx < x0 + CHUNK_SIZE_M - 16; gx += 34) {
-          const seed = hashBuilding(gx, gz);
-          if (seed < 0.28) continue;
-          const bw = 12 + ((seed * 7) % 10);
-          const bd = 12 + ((seed * 13) % 9);
-          const minX = gx - bw * 0.5;
-          const maxX = gx + bw * 0.5;
-          const minZ = gz - bd * 0.5;
-          const maxZ = gz + bd * 0.5;
-          if (
-            isWaterAt(gx, gz) ||
-            isWaterAt(minX, minZ) ||
-            isWaterAt(maxX, maxZ) ||
-            isRoadMaskAt(gx, gz) ||
-            isRoadMaskAt(minX, minZ) ||
-            isRoadMaskAt(maxX, maxZ)
-          ) {
-            continue;
-          }
-          const gy = groundHeightAt(gx, gz);
-          if (gy < 1.2) continue;
-          infill.push({
-            minX,
-            maxX,
-            minZ,
-            maxZ,
-            maxY: gy + 11 + ((seed * 23) % 14),
-          });
-        }
-      }
-      chunkColliders = infill;
-    }
-
-    if (chunkColliders.length > 0) {
-      const lod0Batcher = new MeshGeometryBatcher();
-      const lod1Batcher = new MeshGeometryBatcher();
-
-      for (const b of chunkColliders) {
-        const w = Math.max(2.8, b.maxX - b.minX);
-        const d = Math.max(2.8, b.maxZ - b.minZ);
-        const bx = (b.minX + b.maxX) * 0.5;
-        const bz = (b.minZ + b.maxZ) * 0.5;
-        const hw = w * 0.5;
-        const hd = d * 0.5;
-        const minX = bx - hw;
-        const maxX = bx + hw;
-        const minZ = bz - hd;
-        const maxZ = bz + hd;
-
-        const c00 = groundHeightAt(minX, minZ);
-        const c10 = groundHeightAt(maxX, minZ);
-        const c01 = groundHeightAt(minX, maxZ);
-        const c11 = groundHeightAt(maxX, maxZ);
-        const minCornerY = Math.min(c00, c10, c01, c11);
-        const maxCornerY = Math.max(c00, c10, c01, c11);
-
-        // Anchor deep into hillside slopes so masonry basements sit flush without air gaps
-        const baseY = minCornerY - 3.1;
-        const roofY = Math.max(b.maxY, maxCornerY + 7.6);
-        const h = roofY - baseY;
-
-        const seed = hashBuilding(bx, bz);
-        const style: IstanbulDistrictStyle =
-          bz > 440
-            ? 'ottoman-masonry'
-            : bz < -150
-              ? 'pera-mansard'
-              : bz > 115 && Math.abs(bx) < 440
-                ? 'karakoy-arcade'
-                : 'galata-cumba';
-
-        const pal = BUILDING_PALETTE[Math.floor(seed * BUILDING_PALETTE.length) % BUILDING_PALETTE.length];
-        const shade = 0.94 + seed * 0.12;
-        const wr = pal[0] * shade;
-        const wg = pal[1] * shade;
-        const wb = pal[2] * shade;
-        const trimR = Math.min(1, wr * 0.86 + 0.14);
-        const trimG = Math.min(1, wg * 0.85 + 0.13);
-        const trimB = Math.min(1, wb * 0.82 + 0.11);
-        const darkTrimR = 0.44;
-        const darkTrimG = 0.31;
-        const darkTrimB = 0.22;
-
-        const rPal =
-          style === 'pera-mansard'
-            ? [0.38, 0.41, 0.46] // Deep Parisian zinc/slate mansard on Beyoglu & Bankalar Ridge
-            : ROOF_PALETTE[Math.floor((seed * 17.3) % ROOF_PALETTE.length)];
-        const roofH = Math.min(3.1, Math.max(1.05, Math.min(w, d) * 0.2));
-
-        // ---- LOD1 (streamlined mid/far silhouette) ----
-        lod1Batcher.addBox(minX, maxX, baseY, roofY, minZ, maxZ, wr, wg, wb, false);
-        lod1Batcher.addHippedRoof(
-          minX - 0.16,
-          maxX + 0.16,
-          roofY,
-          roofY + roofH,
-          minZ - 0.16,
-          maxZ + 0.16,
-          rPal[0],
-          rPal[1],
-          rPal[2],
-        );
-
-        // ---- LOD0 (multi-tier regional Turkish/Levantine architectural kit) ----
-        // 1. Heavy Genoese/Ottoman cut-stone rusticated ground plinth
-        const groundTopY = Math.min(roofY - 2.4, maxCornerY + 3.9);
-        lod0Batcher.addBox(
-          minX - 0.1,
-          maxX + 0.1,
-          baseY,
-          groundTopY,
-          minZ - 0.1,
-          maxZ + 0.1,
-          wr * 0.76,
-          wg * 0.75,
-          wb * 0.72,
-          false,
-        );
-        // Upper piano-nobile stone massing
-        lod0Batcher.addBox(minX, maxX, groundTopY, roofY, minZ, maxZ, wr, wg, wb, false);
-
-        // 2. First-floor Ottoman stone belt stringcourse
-        if (h > 7.8) {
-          lod0Batcher.addBox(
-            minX - 0.26,
-            maxX + 0.26,
-            groundTopY - 0.18,
-            groundTopY + 0.22,
-            minZ - 0.26,
-            maxZ + 0.26,
-            trimR,
-            trimG,
-            trimB,
-            true,
-          );
-        }
-
-        // 3. District-specific facade articulations along BOTH Z and X street faces
-        const frontSignZ = seed > 0.5 ? 1 : -1;
-        const frontSignX = ((seed * 7.3) % 1) > 0.5 ? 1 : -1;
-        const primaryFaceZ = frontSignZ > 0 ? maxZ : minZ;
-        const primaryFaceX = frontSignX > 0 ? maxX : minX;
-
-        if ((style === 'karakoy-arcade' || style === 'pera-mansard') && Math.max(w, d) >= 5.6) {
-          // Vertical neoclassical corner & mid pilasters framing arcade bays on Z & X facades
-          const pilasterW = 0.48;
-          const pilOffsets =
-            w > 10.5
-              ? [minX + 0.28, bx - w * 0.22, bx + w * 0.22, maxX - 0.28]
-              : [minX + 0.28, maxX - 0.28];
-          for (const px of pilOffsets) {
-            lod0Batcher.addBox(
-              px - pilasterW * 0.5,
-              px + pilasterW * 0.5,
-              maxCornerY,
-              roofY - 0.3,
-              primaryFaceZ + (frontSignZ > 0 ? -0.02 : -0.22),
-              primaryFaceZ + (frontSignZ > 0 ? 0.22 : 0.02),
-              trimR,
-              trimG,
-              trimB,
-              true,
-            );
-          }
-
-          // Projecting French/Levantine stone balcony slabs + wrought-iron rails on upper floors
-          const floorGap = 3.5;
-          for (let by = groundTopY + 3.1; by < roofY - 1.4; by += floorGap) {
-            const balW = Math.min(w * 0.48, 4.8);
-            const balMinZ = frontSignZ > 0 ? maxZ : minZ - 0.92;
-            const balMaxZ = frontSignZ > 0 ? maxZ + 0.92 : minZ;
-            lod0Batcher.addBox(
-              bx - balW * 0.5,
-              bx + balW * 0.5,
-              by - 0.14,
-              by + 0.1,
-              balMinZ,
-              balMaxZ,
-              trimR,
-              trimG,
-              trimB,
-              true,
-              true,
-            );
-            const railZ0 = frontSignZ > 0 ? balMaxZ - 0.1 : balMinZ;
-            const railZ1 = frontSignZ > 0 ? balMaxZ : balMinZ + 0.1;
-            lod0Batcher.addBox(
-              bx - balW * 0.48,
-              bx + balW * 0.48,
-              by + 0.72,
-              by + 0.88,
-              railZ0,
-              railZ1,
-              0.14,
-              0.15,
-              0.17,
-              true,
-            );
-            // Side X-axis balcony when footprint depth is substantial
-            if (d >= 7.5) {
-              const balD = Math.min(d * 0.42, 4.2);
-              const balMinX = frontSignX > 0 ? maxX : minX - 0.85;
-              const balMaxX = frontSignX > 0 ? maxX + 0.85 : minX;
-              lod0Batcher.addBox(
-                balMinX,
-                balMaxX,
-                by - 0.14,
-                by + 0.1,
-                bz - balD * 0.5,
-                bz + balD * 0.5,
-                trimR,
-                trimG,
-                trimB,
-                true,
-                true,
-              );
-              const railX0 = frontSignX > 0 ? balMaxX - 0.1 : balMinX;
-              const railX1 = frontSignX > 0 ? balMaxX : balMinX + 0.1;
-              lod0Batcher.addBox(
-                railX0,
-                railX1,
-                by + 0.72,
-                by + 0.88,
-                bz - balD * 0.48,
-                bz + balD * 0.48,
-                0.14,
-                0.15,
-                0.17,
-                true,
-              );
-            }
-          }
-        } else if (w >= 4.6 && d >= 4.6 && h > 8.0) {
-          // Cantilevered overhanging Turkish cumba (bay window) projecting above street clearance on primary & side faces
-          const cumbaMinY = Math.max(groundTopY + 0.25, maxCornerY + 3.8);
-          const cumbaMaxY = roofY - 0.4;
-          if (cumbaMaxY - cumbaMinY >= 2.1) {
-            const cSpanW = Math.min(w * 0.56, 5.4);
-            const proj = 0.92;
-            const cMinZ = frontSignZ > 0 ? maxZ : minZ - proj;
-            const cMaxZ = frontSignZ > 0 ? maxZ + proj : minZ;
-            // Warm Ottoman cedar/ochre cumba bay
-            lod0Batcher.addBox(
-              bx - cSpanW * 0.5,
-              bx + cSpanW * 0.5,
-              cumbaMinY,
-              cumbaMaxY,
-              cMinZ,
-              cMaxZ,
-              0.76,
-              0.61,
-              0.46,
-              true,
-              true,
-            );
-            // Angled support brackets (elibogründe) under both cumba edges
-            for (const brX of [bx - cSpanW * 0.38, bx + cSpanW * 0.38]) {
-              lod0Batcher.addBox(
-                brX - 0.16,
-                brX + 0.16,
-                cumbaMinY - 0.75,
-                cumbaMinY,
-                frontSignZ > 0 ? maxZ : minZ - proj * 0.76,
-                frontSignZ > 0 ? maxZ + proj * 0.76 : minZ,
-                darkTrimR,
-                darkTrimG,
-                darkTrimB,
-                true,
-              );
-            }
-            // Also project secondary X-axis cumba on corner townhouses facing N-S streets
-            if (d >= 6.8) {
-              const cSpanD = Math.min(d * 0.48, 4.6);
-              const cMinX = frontSignX > 0 ? maxX : minX - proj * 0.88;
-              const cMaxX = frontSignX > 0 ? maxX + proj * 0.88 : minX;
-              lod0Batcher.addBox(
-                cMinX,
-                cMaxX,
-                cumbaMinY,
-                cumbaMaxY,
-                bz - cSpanD * 0.5,
-                bz + cSpanD * 0.5,
-                0.76,
-                0.61,
-                0.46,
-                true,
-                true,
-              );
-              for (const brZ of [bz - cSpanD * 0.36, bz + cSpanD * 0.36]) {
-                lod0Batcher.addBox(
-                  frontSignX > 0 ? maxX : minX - proj * 0.68,
-                  frontSignX > 0 ? maxX + proj * 0.68 : minX,
-                  cumbaMinY - 0.75,
-                  cumbaMinY,
-                  brZ - 0.16,
-                  brZ + 0.16,
-                  darkTrimR,
-                  darkTrimG,
-                  darkTrimB,
-                  true,
-                );
-              }
-            }
-          }
-          // Vertical corner pilasters on X side
-          lod0Batcher.addBox(
-            primaryFaceX + (frontSignX > 0 ? -0.02 : -0.18),
-            primaryFaceX + (frontSignX > 0 ? 0.18 : 0.02),
-            maxCornerY,
-            roofY - 0.3,
-            minZ + 0.25,
-            minZ + 0.65,
-            trimR,
-            trimG,
-            trimB,
-            true,
-          );
-        }
-
-        // 4. Deep overhanging carved eaves cornice crowning the main stone volume
-        lod0Batcher.addBox(
-          minX - 0.38,
-          maxX + 0.38,
-          roofY - 0.42,
-          roofY + 0.12,
-          minZ - 0.38,
-          maxZ + 0.38,
-          trimR,
-          trimG,
-          trimB,
-          true,
-        );
-
-        // 5. Roof typology matched by district character
-        const rfY = roofY + 0.12;
-        if (style === 'pera-mansard' && Math.min(w, d) >= 5.2) {
-          const midY = rfY + roofH * 0.7;
-          const topY = rfY + roofH * 1.24;
-          lod0Batcher.addMansardRoof(
-            minX - 0.22,
-            maxX + 0.22,
-            rfY,
-            midY,
-            topY,
-            minZ - 0.22,
-            maxZ + 0.22,
-            rPal[0],
-            rPal[1],
-            rPal[2],
-          );
-          // Classic attic dormer windows along primary avenue elevation
-          if (w > 7.5) {
-            for (const dx of [bx - w * 0.22, bx + w * 0.22]) {
-              const dmMinZ = frontSignZ > 0 ? maxZ - 0.68 : minZ - 0.14;
-              const dmMaxZ = frontSignZ > 0 ? maxZ + 0.14 : minZ + 0.68;
-              lod0Batcher.addBox(
-                dx - 0.75,
-                dx + 0.75,
-                rfY + 0.08,
-                rfY + roofH * 0.62,
-                dmMinZ,
-                dmMaxZ,
-                trimR,
-                trimG,
-                trimB,
-                true,
-              );
-            }
-          }
-        } else {
-          lod0Batcher.addHippedRoof(
-            minX - 0.22,
-            maxX + 0.22,
-            rfY,
-            rfY + roofH,
-            minZ - 0.22,
-            maxZ + 0.22,
-            rPal[0],
-            rPal[1],
-            rPal[2],
-          );
-          // Masonry stove chimney stack on Galata/Karakoy townhouses
-          if (seed > 0.42) {
-            lod0Batcher.addBox(
-              bx - w * 0.26,
-              bx - w * 0.26 + 0.68,
-              rfY + roofH * 0.45,
-              rfY + roofH + 0.85,
-              bz - 0.34,
-              bz + 0.34,
-              trimR * 0.9,
-              trimG * 0.88,
-              trimB * 0.86,
-              true,
-            );
-          }
-        }
-
-        // Historic Peninsula / Ottoman Civic Structures receive a traditional lead-gray dome crown
-        if (style === 'ottoman-masonry' && Math.min(w, d) >= 12.5 && seed > 0.68) {
-          const domeRad = Math.min(w, d) * 0.24;
-          lod0Batcher.addOttomanDome(
-            bx,
-            rfY + roofH * 0.55,
-            bz,
-            domeRad,
-            domeRad * 1.15,
-            0.52,
-            0.55,
-            0.58,
-          );
-        }
-      }
-
-      const bldgGeo0 = lod0Batcher.build();
-      if (bldgGeo0) {
-        geometries.push(bldgGeo0);
-        const bldgMesh0 = new THREE.Mesh(bldgGeo0, this.buildingMaterial);
-        bldgMesh0.castShadow = true;
-        bldgMesh0.receiveShadow = true;
-        lod0Group.add(bldgMesh0);
-      }
-
-      const bldgGeo1 = lod1Batcher.build();
-      if (bldgGeo1) {
-        geometries.push(bldgGeo1);
-        const bldgMesh1 = new THREE.Mesh(bldgGeo1, this.buildingMaterial);
-        bldgMesh1.castShadow = false;
-        bldgMesh1.receiveShadow = true;
-        lod1Group.add(bldgMesh1);
-      }
-      lod1Group.visible = false;
-    }
+    // Building visuals come from the converted source triangles, never collider AABBs.
+    const chunkColliders = this.colliderBuckets.get(key) ?? [];
 
     this.root.add(group);
     const data: ChunkData = {
@@ -1350,8 +521,6 @@ export class Map3mfTileStreamer {
       centerX,
       centerZ,
       group,
-      lod0Group,
-      lod1Group,
       colliders: chunkColliders,
       geometries,
     };
@@ -1393,29 +562,26 @@ export class Map3mfTileStreamer {
         }
       }
     }
+    await this.sourceBuildings.preloadAround(focusX, focusZ);
     this.updateFocus(focusX, focusZ);
   }
 
   public updateFocus(focusX: number, focusZ: number) {
     if (this.disposed) return;
 
+    this.sourceBuildings.updateFocus(focusX, focusZ);
     const loadRadiusM = 640;
     const visibleRadiusM = 740;
     const unloadRadiusM = 980;
 
-    // 1. Distance LOD switching (LOD0 rich regional facades nearby, LOD1 clean silhouettes mid/far) & GC
+    // 1. Keep source buildings and terrain on the same visible chunk footprint; GC distant terrain.
     for (const chunk of this.chunks.values()) {
       const dist = Math.hypot(chunk.centerX - focusX, chunk.centerZ - focusZ);
       if (dist > unloadRadiusM) {
         this.unloadChunk(chunk);
       } else {
-        const vis = dist <= visibleRadiusM;
-        chunk.group.visible = vis;
-        if (vis) {
-          const useDetail = dist <= LOD_DETAIL_DIST_M;
-          chunk.lod0Group.visible = useDetail;
-          chunk.lod1Group.visible = !useDetail;
-        }
+        chunk.group.visible = dist <= visibleRadiusM;
+
       }
     }
 
@@ -1439,19 +605,34 @@ export class Map3mfTileStreamer {
         }
       }
     }
-    if (missing.length === 0) return;
 
     missing.sort((a, b) => a.dist - b.dist);
     for (const item of missing.slice(0, 2)) {
       this.buildChunk(item.cx, item.cz);
     }
+    this.sourceBuildings.setVisibleChunks(new Set(
+      [...this.chunks.values()].filter((chunk) => chunk.group.visible).map((chunk) => chunk.key),
+    ));
   }
 
   /**
-   * Fast O(1) smooth blueprint ground height query (zero cavity raycast overhead).
+   * Exact O(1) height on the rendered terrain triangle, including its road offset.
    */
   public sampleExactSurfaceY(x: number, z: number, _hintY: number): number | null {
-    return groundHeightAt(x, z) + (isRoadMaskAt(x, z) ? 0.04 : 0);
+    const cx = Math.floor(x / CHUNK_SIZE_M), cz = Math.floor(z / CHUNK_SIZE_M);
+    const chunk = this.chunks.get(`${cx},${cz}`);
+    if (!chunk) return null;
+    const u = (x - cx * CHUNK_SIZE_M) / CHUNK_SIZE_M * TERRAIN_SEGS;
+    const v = (z - cz * CHUNK_SIZE_M) / CHUNK_SIZE_M * TERRAIN_SEGS;
+    const ix = Math.min(TERRAIN_SEGS - 1, Math.floor(u));
+    const iz = Math.min(TERRAIN_SEGS - 1, Math.floor(v));
+    const pos = chunk.geometries[0].getAttribute('position');
+    const i = iz * (TERRAIN_SEGS + 1) + ix;
+    return sampleTerrainTriangle(
+      pos.getY(i), pos.getY(i + 1),
+      pos.getY(i + TERRAIN_SEGS + 1), pos.getY(i + TERRAIN_SEGS + 2),
+      u - ix, v - iz,
+    );
   }
 
   /**
@@ -1539,6 +720,7 @@ export class Map3mfTileStreamer {
   public dispose() {
     this.disposed = true;
     this.solidEntries = [];
+    this.sourceBuildings.dispose();
     for (const chunk of Array.from(this.chunks.values())) {
       this.unloadChunk(chunk);
     }

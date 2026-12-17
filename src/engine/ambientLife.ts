@@ -14,7 +14,11 @@ import {
 } from '../assets-pack/catGlbLoader';
 import { createCabinRibBoatInstance } from '../assets-pack/boatGlbLoader';
 import { createPasabahceFerryInstance } from '../assets-pack/ferryGlbLoader';
+import { FERRY_HULL, RIB_HULL, findRibMooring, isHullInWater, isWaterLegClear } from './boatNavigation';
+import { createIstanbulFerryTransport, FerryTransport } from './ferryTransport';
+import { createFerryGangway } from './boatDocks';
 import { createTaksimTramInstance } from '../assets-pack/tramGlbLoader';
+import { findSafeCatPlacement, isCatSegmentSafe } from './catNavigation';
 import {
   BuildingCollider,
   exactGroundHeightAt,
@@ -104,11 +108,7 @@ export interface SimitCart {
 
 interface FerryShip {
   group: THREE.Group;
-  centerX: number;
-  centerZ: number;
-  speed: number;
-  dir: number;
-  phase: number;
+  gangways: THREE.Group[];
 }
 
 interface DockedBoat {
@@ -273,8 +273,8 @@ export function applyBoatHydrodynamics(
 ): void {
   const sinY = Math.sin(boat.yaw);
   const cosY = Math.cos(boat.yaw);
-  const halfL = 2.75;
-  const halfW = 1.1;
+  const halfL = RIB_HULL.halfLength * 0.8;
+  const halfW = RIB_HULL.halfWidth * 0.8;
 
   const bowX = boat.position.x + sinY * halfL;
   const bowZ = boat.position.z + cosY * halfL;
@@ -301,7 +301,7 @@ export function applyBoatHydrodynamics(
   const avgY = 0.25 * (yBow + yStern + yPort + yStbd);
   boat.pitch = THREE.MathUtils.damp(boat.pitch, targetPitch, 5.2, dt);
   boat.roll = THREE.MathUtils.damp(boat.roll, targetRoll, 5.8, dt);
-  boat.position.y = THREE.MathUtils.damp(boat.position.y, Math.max(0.12, avgY) + 0.03, 7.5, dt);
+  boat.position.y = THREE.MathUtils.damp(boat.position.y, avgY, 7.5, dt);
 
   boat.group.position.copy(boat.position);
   boat.group.rotation.set(boat.pitch, boat.yaw, boat.roll, 'YXZ');
@@ -356,6 +356,7 @@ export class AmbientIstanbulLife {
   public readonly taxis: YellowTaxi[] = [];
   public readonly cats: StrayCat[] = [];
   public readonly ribBoats: CabinRibBoat[] = [];
+  public readonly ferryTransport: FerryTransport | null;
   public readonly simitCarts: SimitCart[] = [];
   public readonly obstacleColliders: ObstacleCollider[] = [];
 
@@ -556,38 +557,37 @@ export class AmbientIstanbulLife {
       });
     }
 
-    // 6. Bosphorus Pasabahce Steamboat Ferries cruising ONLY verified real open water off Karaköy mouth
+    // 6. Scheduled Karaköy–Eminönü vapur, with dry boarding points and validated hull clearance.
     const waterCenter = findWaterShippingPoint(mapData.center, { x: 165, z: 545 });
-    if (waterCenter) {
-      for (const [ox, oz, speed, dir, phase] of [
-        [-30, 0, 5.8, 1, 0],
-        [40, 62, 4.9, -1, 2.1],
-      ] as Array<[number, number, number, number, number]>) {
-        const fx = waterCenter.x + ox;
-        const fz = waterCenter.z + oz;
-        if (isWaterAt(fx, fz)) {
-          const fg = new THREE.Group();
-          fg.name = 'PasabahceSteamboatRoot';
-          fg.position.set(fx, 0.15, fz);
-          // Model faces +Z; east-west cruising uses yaw +/- PI/2
-          fg.rotation.y = dir > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
-          this.root.add(fg);
-          this.ferries.push({ group: fg, centerX: fx, centerZ: fz, speed, dir, phase });
-
-          void createPasabahceFerryInstance()
-            .then((loaded) => {
-              if (this.isDisposed) {
-                loaded.dispose();
-                return;
-              }
-              fg.add(loaded.group);
-              this.assetDisposers.push(loaded.dispose);
-            })
-            .catch((err) => {
-              console.warn('Failed to load Pasabahce ferry GLB:', err);
-            });
-        }
-      }
+    this.ferryTransport = createIstanbulFerryTransport(
+      latLngToWorld({ lat: 41.0224, lng: 28.9758 }, mapData.center),
+      latLngToWorld({ lat: 41.0182, lng: 28.9758 }, mapData.center),
+      isWaterAt, exactGroundHeightAt,
+    );
+    if (this.ferryTransport) {
+      const transport = this.ferryTransport;
+      transport.available = false;
+      const fg = new THREE.Group();
+      fg.name = 'PasabahceSteamboatRoot';
+      fg.position.set(transport.pose.x, 0, transport.pose.z);
+      fg.rotation.y = transport.pose.yaw;
+      const gangways = transport.docks.map(dock => {
+        const gangway = createFerryGangway(dock, exactGroundHeightAt(dock.shore.x, dock.shore.z));
+        gangway.visible = false;
+        this.root.add(gangway);
+        return gangway;
+      });
+      gangways[1].visible = false;
+      this.root.add(fg);
+      this.ferries.push({ group: fg, gangways });
+      void createPasabahceFerryInstance()
+        .then(loaded => {
+          if (this.isDisposed) { loaded.dispose(); return; }
+          fg.add(loaded.group);
+          transport.available = true;
+          this.assetDisposers.push(loaded.dispose);
+        })
+        .catch(err => console.warn('Failed to load Pasabahce ferry GLB:', err));
     }
 
     // 7. Walking Istanbul Pedestrians along Real OSM Streets
@@ -633,8 +633,7 @@ export class AmbientIstanbulLife {
       }
     }
 
-    // 8. Fine-Tuned 3D Istanbul Cats (Shared Sleeping Fur Texture + 4 Coat Tints,
-    //    Promenade Waypoint Patrols, Human-Scale Bench Cats & Startled Sleeper AI)
+    // 8. Istanbul cats: authored coats, connected dry patrols and safe wake-ups.
     const buildPromenadePath = (
       startPt: { x: number; z: number; yawTowardWater: number } | undefined,
       seedIdx: number,
@@ -642,10 +641,9 @@ export class AmbientIstanbulLife {
       if (!startPt) {
         const bx = (seedIdx - 3) * 14;
         const bz = 14 + (seedIdx % 2) * 8;
-        const p0 = pushOutOfWater(bx, bz);
-        const p1 = pushOutOfWater(bx + 7, bz + 3);
-        const p2 = pushOutOfWater(bx + 14, bz + 1);
-        return [p0, p1, p2];
+        return this.safeCatPatrol([
+          { x: bx, z: bz }, { x: bx + 7, z: bz + 3 }, { x: bx + 14, z: bz + 1 },
+        ]);
       }
       // Walk parallel to shoreline (perpendicular to yawTowardWater), pulled safely onto stone promenade
       const tangentX = Math.cos(startPt.yawTowardWater);
@@ -655,18 +653,11 @@ export class AmbientIstanbulLife {
       const baseZ = startPt.z - Math.cos(startPt.yawTowardWater) * inlandOffset;
       const dirSign = seedIdx % 2 === 0 ? 1 : -1;
       const span = 8.5 + (seedIdx % 3) * 2.5;
-      return [-0.5, 0.0, 0.5].map((frac, k) => {
+      return this.safeCatPatrol([-0.5, 0.0, 0.5].map((frac, k) => {
         const tx = baseX + tangentX * frac * span * dirSign;
         const tz = baseZ + tangentZ * frac * span * dirSign - (k === 1 ? Math.cos(startPt.yawTowardWater) * 0.9 : 0);
-        const safe = pushOutOfWater(tx, tz);
-        if (
-          !isNearRoadMaskAt(safe.x, safe.z, 1.8) &&
-          !isInsideBoxCollider(safe.x, safe.z, this.colliders, 1.0)
-        ) {
-          return safe;
-        }
-        return pushOutOfWater(baseX, baseZ);
-      });
+        return { x: tx, z: tz };
+      }));
     };
 
     const catRoster: Array<{ kind: CatGlbKind; coat: WalkCatCoatId }> = [
@@ -692,7 +683,13 @@ export class AmbientIstanbulLife {
       const rawZ =
         waypoints[0]?.z ??
         (sp ? sp.z - Math.cos(sp.yawTowardWater) * (spec.kind === 'gajuannie' ? 3.8 : 2.7) : 12 + (i % 3) * 7);
-      const safe = pushOutOfWater(rawX, rawZ);
+      // The bench includes paving and has a much wider footprint than a cat.
+      const radius = spec.kind === 'gajuannie' ? 1.2 : spec.kind === 'sleeping' ? 0.42 : 0.35;
+      const safe = findSafeCatPlacement(
+        { x: rawX, z: rawZ },
+        (x, z) => this.isCatPointSafe(x, z, radius) && exactGroundHeightAt(x, z) >= 0.35,
+      );
+      if (!safe) return; // Omit a cat rather than spawn it inside a wall/road.
       const cy = exactGroundHeightAt(safe.x, safe.z);
       const baseYaw =
         spec.kind === 'gajuannie' && sp
@@ -758,6 +755,7 @@ export class AmbientIstanbulLife {
             if (loaded.action && spec.kind === 'walk') {
               loaded.action.time = (i * 0.19) % Math.max(0.1, loaded.action.getClip().duration);
               loaded.action.timeScale = 1.1 * (walkSpeed / 0.85);
+              loaded.mixer?.update(0);
             }
           }
           catGroup.add(loaded.group);
@@ -786,7 +784,7 @@ export class AmbientIstanbulLife {
             this.assetDisposers.push(awakeLoaded.dispose);
           })
           .catch(() => {
-            // keep sleeping visual only if secondary load fails
+            // Keep the static sleeper; disturbances wait for a usable awake rig.
           });
       }
     });
@@ -840,31 +838,29 @@ export class AmbientIstanbulLife {
         });
     };
 
-    // 3 Docked Cabin RIBs moored right off Karaköy Pier / Galataport waterfront (ready to board from quay or water)
-    const karakoyQuayXStops = [48, 92, 165];
+    // Parallel moorings: the full hull stays wet, the centre is within boarding reach,
+    // and the engine's port-side disembarkation points back at the quay.
+    const karakoyQuayXStops = [48, 78, 165];
     let dockedCount = 0;
     for (const scanX of karakoyQuayXStops) {
       const edge = probeShorelineEdge(scanX, 340, 0, 1, 220);
       if (edge) {
-        const bx = edge.waterX;
-        const bz = edge.waterZ + 9.5;
-        if (isWaterAt(bx, bz) && isWaterAt(bx + 3.2, bz) && isWaterAt(bx - 3.2, bz)) {
-          const boatYaw = dockedCount % 2 === 0 ? Math.PI * 0.45 : -Math.PI * 0.45;
-          spawnRibBoat(`docked-rib-${dockedCount + 1}`, bx, bz, boatYaw, false, [], dockedCount * 1.7);
+        const mooring = findRibMooring({ x: edge.landX, z: edge.landZ }, edge.yawTowardWater, isWaterAt);
+        if (mooring) {
+          spawnRibBoat(`docked-rib-${dockedCount + 1}`, mooring.x, mooring.z, mooring.yaw, false, [], dockedCount * 1.7);
           dockedCount++;
         }
       }
     }
     if (dockedCount === 0) {
       shorePoints.slice(0, 2).forEach((sp, dIdx) => {
-        const bx = sp.x + Math.sin(sp.yawTowardWater) * 8.5;
-        const bz = sp.z + Math.cos(sp.yawTowardWater) * 8.5;
-        if (isWaterAt(bx, bz)) {
+        const mooring = findRibMooring(sp, sp.yawTowardWater, isWaterAt);
+        if (mooring) {
           spawnRibBoat(
             `docked-rib-${dIdx + 1}`,
-            bx,
-            bz,
-            sp.yawTowardWater + Math.PI * 0.5,
+            mooring.x,
+            mooring.z,
+            mooring.yaw,
             false,
             [],
             dIdx * 1.7,
@@ -893,7 +889,8 @@ export class AmbientIstanbulLife {
             route.push({ x: rx, z: rz });
           }
         }
-        if (route.length >= 3) {
+        if (route.length >= 3 && route.every((point, i) =>
+          isWaterLegClear(point, route[(i + 1) % route.length], RIB_HULL, isWaterAt))) {
           const p0 = route[0];
           const p1 = route[1];
           const yaw = Math.atan2(p1.x - p0.x, p1.z - p0.z);
@@ -1077,6 +1074,32 @@ export class AmbientIstanbulLife {
         this.root.add(trunks, crowns);
       }
     }
+    this.finalizeCatPlacements();
+  }
+
+  private finalizeCatPlacements() {
+    // Trees/lamps are registered after the cat roster. Check the complete
+    // scenery before using any of the asynchronously loaded cat visuals.
+    for (let i = this.cats.length - 1; i >= 0; i--) {
+      const cat = this.cats[i];
+      const radius = cat.kind === 'gajuannie' ? 1.2 : cat.kind === 'sleeping' ? 0.42 : 0.35;
+      const safe = findSafeCatPlacement(
+        cat.position,
+        (x, z) => this.isCatPointSafe(x, z, radius) && exactGroundHeightAt(x, z) >= 0.35,
+      );
+      if (!safe) {
+        this.root.remove(cat.group);
+        this.cats.splice(i, 1);
+        continue;
+      }
+      cat.baseY = exactGroundHeightAt(safe.x, safe.z);
+      cat.position.set(safe.x, cat.baseY, safe.z);
+      cat.group.position.copy(cat.position);
+      if (cat.kind === 'walk') {
+        cat.waypoints = this.safeCatPatrol([safe, ...cat.waypoints.slice(1)]);
+        cat.wpIndex = cat.waypoints.length > 1 ? 1 : 0;
+      }
+    }
   }
 
   public disposeAssets() {
@@ -1088,7 +1111,45 @@ export class AmbientIstanbulLife {
     this.disposeMats();
   }
 
+  private readonly isCatPointSafe = (x: number, z: number, radius = 0.35): boolean => {
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return false;
+    const height = groundHeightAt(x, z);
+    // The real DEM has -2.4m cells that the polygon water mask marks as land.
+    // A dry mask pixel alone must not spawn cats below the Bosphorus surface.
+    if (!Number.isFinite(height) || height < 0.35) return false;
+    if (
+      isNearRoadMaskAt(x, z, radius + 0.35) ||
+      isInsideBoxCollider(x, z, this.colliders, radius) ||
+      this.obstacleColliders.some(ob => Math.hypot(x - ob.x, z - ob.z) < radius + ob.radius) ||
+      groundSlopeAt(x, z) > 0.55
+    ) return false;
+    // A dry center alone is insufficient at the quay edge.
+    for (let i = 0; i < 8; i++) {
+      const angle = i * Math.PI / 4;
+      const px = x + Math.sin(angle) * radius;
+      const pz = z + Math.cos(angle) * radius;
+      if (isWaterAt(px, pz) || groundHeightAt(px, pz) < 0.35) return false;
+    }
+    return !isWaterAt(x, z);
+  };
+
+  private safeCatPatrol(candidates: Array<{ x: number; z: number }>) {
+    const path: Array<{ x: number; z: number }> = [];
+    for (const candidate of candidates) {
+      const point = findSafeCatPlacement(candidate, this.isCatPointSafe);
+      if (!point) break;
+      const previous = path[path.length - 1];
+      if (previous && !isCatSegmentSafe(previous, point, this.isCatPointSafe)) break;
+      if (!previous || Math.hypot(point.x - previous.x, point.z - previous.z) > 0.35) {
+        path.push(point);
+      }
+    }
+    return path;
+  }
+
   public triggerCatPet(cat: StrayCat) {
+    // The scans include a concrete bench or a blanket: never hop that scenery.
+    if (cat.kind === 'gajuannie' || (cat.kind === 'sleeping' && cat.aiState === 'sleeping')) return;
     cat.hopTimer = 0.55;
     if (cat.kind === 'walk' && cat.aiState === 'patrol') {
       cat.aiState = 'pause';
@@ -1106,35 +1167,35 @@ export class AmbientIstanbulLife {
     for (const cat of this.cats) {
       if (cat.kind !== 'sleeping') continue;
       if (cat.aiState !== 'sleeping' && cat.aiState !== 'rest') continue;
+      if (!cat.sleepVisual || !cat.awakeVisual) continue;
 
       const dx = cat.position.x - x;
       const dz = cat.position.z - z;
       const d = Math.hypot(dx, dz);
       if (d > radiusM) continue;
 
-      triggered = true;
-      cat.aiState = 'startled';
-      cat.stateTimer = 0.28;
-      cat.hopTimer = 0.45;
-      cat.coatLabel = 'Startled Quay Cat';
-
-      // Pick dry-land flee direction away from disturbance
+      // A dry destination may be across water or behind a wall. Validate every
+      // segment before changing state; if trapped, stay safely asleep/resting.
       const awayYaw = d > 0.1 ? Math.atan2(dx, dz) : cat.baseYaw;
       let chosenTarget: { x: number; z: number } | null = null;
       for (const angleOffset of [0, 0.55, -0.55, 1.1, -1.1, Math.PI]) {
         const ang = awayYaw + angleOffset;
         const tx = cat.position.x + Math.sin(ang) * 11.5;
         const tz = cat.position.z + Math.cos(ang) * 11.5;
-        if (!isWaterAt(tx, tz) && groundHeightAt(tx, tz) > 0.35) {
+        if (isCatSegmentSafe(cat.position, { x: tx, z: tz }, this.isCatPointSafe)) {
           chosenTarget = { x: tx, z: tz };
           break;
         }
       }
-      cat.fleeTarget = chosenTarget ?? pushOutOfWater(cat.position.x + 6, cat.position.z + 6);
-      if (cat.sleepVisual && cat.awakeVisual) {
-        cat.sleepVisual.visible = false;
-        cat.awakeVisual.visible = true;
-      }
+      if (!chosenTarget) continue;
+      triggered = true;
+      cat.aiState = 'startled';
+      cat.stateTimer = 0.28;
+      cat.hopTimer = 0.45;
+      cat.coatLabel = 'Startled Quay Cat';
+      cat.fleeTarget = chosenTarget;
+      cat.sleepVisual.visible = false;
+      cat.awakeVisual.visible = true;
       if (cat.action) {
         cat.action.timeScale = 2.6;
       }
@@ -1264,25 +1325,26 @@ export class AmbientIstanbulLife {
       b.group.rotation.z = THREE.MathUtils.clamp(Math.atan2(yA - yB, 4.8), -0.18, 0.18);
     }
 
+    this.ferryTransport?.update(dt);
     for (const f of this.ferries) {
-      const nextX = f.group.position.x + f.dir * f.speed * dt;
-      if (Math.abs(nextX - f.centerX) > 120 || !isWaterAt(nextX, f.centerZ)) {
-        f.dir *= -1;
-        f.group.rotation.y = f.dir > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
-      } else {
-        f.group.position.x = nextX;
-      }
-      const fx = f.group.position.x;
-      const fz = f.group.position.z;
-      const yBow = sampleOceanWaveHeight(fx + f.dir * 16, fz, elapsedSec);
-      const yStern = sampleOceanWaveHeight(fx - f.dir * 16, fz, elapsedSec);
-      const ySideA = sampleOceanWaveHeight(fx, fz + 4.4, elapsedSec);
-      const ySideB = sampleOceanWaveHeight(fx, fz - 4.4, elapsedSec);
-      f.group.position.y = 0.08 + 0.25 * (yBow + yStern + ySideA + ySideB);
-      const fYaw = f.dir > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
-      const fPitch = THREE.MathUtils.clamp(Math.atan2(yStern - yBow, 32), -0.06, 0.06);
-      const fRoll = THREE.MathUtils.clamp(Math.atan2(ySideB - ySideA, 8.8), -0.05, 0.05);
-      f.group.rotation.set(fPitch, fYaw, fRoll, 'YXZ');
+      const transport = this.ferryTransport!;
+      const { x, z, yaw } = transport.pose;
+      const sin = Math.sin(yaw), cos = Math.cos(yaw);
+      const halfL = FERRY_HULL.halfLength * 0.8, halfW = FERRY_HULL.halfWidth * 0.8;
+      const wave = (px: number, pz: number) =>
+        sampleOceanWaveHeight(px, pz, elapsedSec, signedShoreDistanceAt(px, pz));
+      const yBow = wave(x + sin * halfL, z + cos * halfL);
+      const yStern = wave(x - sin * halfL, z - cos * halfL);
+      const yPort = wave(x + cos * halfW, z - sin * halfW);
+      const yStbd = wave(x - cos * halfW, z + sin * halfW);
+      transport.pose.y = 0.25 * (yBow + yStern + yPort + yStbd);
+      f.group.position.set(x, transport.pose.y, z);
+      const pitch = THREE.MathUtils.clamp(Math.atan2(yStern - yBow, halfL * 2), -0.06, 0.06);
+      const roll = THREE.MathUtils.clamp(Math.atan2(yPort - yStbd, halfW * 2), -0.05, 0.05);
+      f.group.rotation.set(pitch, yaw, roll, 'YXZ');
+      f.gangways.forEach((gangway, i) => {
+        gangway.visible = transport.available && transport.state === 'docked' && transport.dockIndex === i;
+      });
     }
 
     for (const g of this.seagulls) {
@@ -1317,6 +1379,7 @@ export class AmbientIstanbulLife {
             sampleWaterCurrentAt(boat.position.x, boat.position.z, elapsedSec, this.waterCurrentScratch);
             boat.position.x += (Math.sin(boat.yaw) * boat.speed + this.waterCurrentScratch.x * 0.55) * dt;
             boat.position.z += (Math.cos(boat.yaw) * boat.speed + this.waterCurrentScratch.z * 0.55) * dt;
+            this.resolveBoatCollisions(boat);
           }
           applyBoatHydrodynamics(boat, elapsedSec, dt, boat.steerAngle);
         } else {
@@ -1331,7 +1394,7 @@ export class AmbientIstanbulLife {
         }
       }
 
-      const propSpin = (Math.abs(boat.speed) * 2.8 + (boat.isAi ? 4 : 0)) * dt;
+      const propSpin = (boat.speed * 2.8 + (boat.isAi ? 4 : 0)) * dt;
       for (const prop of boat.propellers) {
         prop.rotation.z += propSpin;
       }
@@ -1342,13 +1405,7 @@ export class AmbientIstanbulLife {
       const catDistSq =
         (cat.position.x - focusX) * (cat.position.x - focusX) +
         (cat.position.z - focusZ) * (cat.position.z - focusZ);
-      const isMoving =
-        (cat.kind === 'walk' && cat.aiState === 'patrol') ||
-        (cat.kind === 'sleeping' && cat.aiState === 'fleeing');
-
-      if (cat.mixer && (isMoving || cat.aiState === 'startled') && catDistSq < 90 * 90) {
-        cat.mixer.update(dt);
-      }
+      let moved = false;
 
       if (cat.kind === 'walk' && cat.waypoints.length >= 2) {
         if (cat.aiState === 'pause') {
@@ -1363,21 +1420,21 @@ export class AmbientIstanbulLife {
           const dz = target.z - cat.position.z;
           const dist = Math.hypot(dx, dz);
           if (dist < 0.35) {
+            const atEndpoint = cat.wpIndex === 0 || cat.wpIndex === cat.waypoints.length - 1;
             if (cat.wpIndex === cat.waypoints.length - 1) cat.wpDir = -1;
             else if (cat.wpIndex === 0) cat.wpDir = 1;
             cat.wpIndex = Math.max(0, Math.min(cat.waypoints.length - 1, cat.wpIndex + cat.wpDir));
             // Natural brief sniff/pause at promenade turnarounds
-            if (cat.wpIndex === 0 || cat.wpIndex === cat.waypoints.length - 1) {
+            if (atEndpoint) {
               cat.aiState = 'pause';
               cat.stateTimer = 1.4 + (cat.phase % 1.2);
-              if (cat.action) cat.action.timeScale = 0.05;
             }
           } else {
             const step = Math.min(dist, cat.walkSpeed * dt);
             const nx = cat.position.x + (dx / dist) * step;
             const nz = cat.position.z + (dz / dist) * step;
-            if (!isWaterAt(nx, nz)) {
-              const ny = groundHeightAt(nx, nz);
+            const ny = exactGroundHeightAt(nx, nz);
+            if (ny >= 0.35 && isCatSegmentSafe(cat.position, { x: nx, z: nz }, this.isCatPointSafe)) {
               cat.baseY = ny;
               cat.position.set(nx, ny, nz);
               cat.group.position.x = nx;
@@ -1387,6 +1444,13 @@ export class AmbientIstanbulLife {
               while (diff > Math.PI) diff -= Math.PI * 2;
               while (diff < -Math.PI) diff += Math.PI * 2;
               cat.group.rotation.y += diff * Math.min(1, dt * 6.5);
+              moved = step > 0;
+            } else {
+              // A streamed collider/road can invalidate a previously safe route.
+              cat.wpDir = cat.wpDir === 1 ? -1 : 1;
+              cat.wpIndex = Math.max(0, Math.min(cat.waypoints.length - 1, cat.wpIndex + cat.wpDir));
+              cat.aiState = 'pause';
+              cat.stateTimer = 1.2;
             }
           }
         }
@@ -1405,14 +1469,13 @@ export class AmbientIstanbulLife {
           if (dist < 0.65 || cat.stateTimer <= 0) {
             cat.aiState = 'rest';
             cat.stateTimer = 4.5;
-            if (cat.action) cat.action.timeScale = 0.08;
           } else {
             const fleeSpeed = 3.4;
             const step = Math.min(dist, fleeSpeed * dt);
             const nx = cat.position.x + (dx / dist) * step;
             const nz = cat.position.z + (dz / dist) * step;
-            if (!isWaterAt(nx, nz)) {
-              const ny = exactGroundHeightAt(nx, nz);
+            const ny = exactGroundHeightAt(nx, nz);
+            if (ny >= 0.35 && isCatSegmentSafe(cat.position, { x: nx, z: nz }, this.isCatPointSafe)) {
               cat.baseY = ny;
               cat.position.set(nx, ny, nz);
               cat.group.position.x = nx;
@@ -1422,6 +1485,10 @@ export class AmbientIstanbulLife {
               while (diff > Math.PI) diff -= Math.PI * 2;
               while (diff < -Math.PI) diff += Math.PI * 2;
               cat.group.rotation.y += diff * Math.min(1, dt * 11);
+              moved = step > 0;
+            } else {
+              cat.aiState = 'rest';
+              cat.stateTimer = 4.5;
             }
           }
         } else if (cat.aiState === 'rest') {
@@ -1443,6 +1510,13 @@ export class AmbientIstanbulLife {
       } else {
         // Full-scale bench pair cats stay cleanly seated facing the strait
         cat.group.rotation.y = cat.baseYaw;
+      }
+
+      // Advance the real gait only when translation succeeded. Pauses and
+      // blocked paths must not walk in place; resumed fleeing keeps its speed.
+      if (cat.mixer && moved && catDistSq < 90 * 90) {
+        if (cat.action) cat.action.timeScale = cat.kind === 'walk' ? 1.1 * (cat.walkSpeed / 0.85) : 2.6;
+        cat.mixer.update(dt);
       }
 
       if (cat.hopTimer > 0) {
@@ -1467,8 +1541,8 @@ export class AmbientIstanbulLife {
         x: boat.position.x,
         z: boat.position.z,
         yaw: boat.yaw,
-        halfWidth: 1.28,
-        halfLength: 3.55,
+        halfWidth: RIB_HULL.halfWidth,
+        halfLength: RIB_HULL.halfLength,
         speed: boat.speed,
       });
     }
@@ -1487,9 +1561,9 @@ export class AmbientIstanbulLife {
         x: f.group.position.x,
         z: f.group.position.z,
         yaw: f.group.rotation.y,
-        halfWidth: 5.2,
-        halfLength: 23.2,
-        speed: f.speed * f.dir,
+        halfWidth: FERRY_HULL.halfWidth,
+        halfLength: FERRY_HULL.halfLength,
+        speed: this.ferryTransport?.speed ?? 0,
       });
     }
     return hulls;
@@ -1498,7 +1572,19 @@ export class AmbientIstanbulLife {
   public resolveBoatCollisions(boat: CabinRibBoat) {
     boat.position.x = THREE.MathUtils.clamp(boat.position.x, -5600, 5600);
     boat.position.z = THREE.MathUtils.clamp(boat.position.z, -5600, 5600);
-    if (!isWaterAt(boat.position.x, boat.position.z)) {
+    // group.position is the last rendered, known-wet pose (before movement this frame).
+    // Sweep the whole hull so high-speed motion cannot tunnel across a thin seawall.
+    const previous = boat.group.position;
+    const previousYaw = boat.group.rotation.y;
+    if (isHullInWater(previous, previousYaw, RIB_HULL, isWaterAt) &&
+      (!isHullInWater(previous, boat.yaw, RIB_HULL, isWaterAt) ||
+        !isWaterLegClear(previous, boat.position, RIB_HULL, isWaterAt))) {
+      boat.position.x = previous.x;
+      boat.position.z = previous.z;
+      boat.yaw = previousYaw;
+      boat.speed *= -0.15;
+    }
+    if (!isHullInWater(boat.position, boat.yaw, RIB_HULL, isWaterAt)) {
       // Push boat smoothly off seawall/land back into open water
       for (const rad of [3, 6, 11, 18]) {
         let fixed = false;
@@ -1506,7 +1592,7 @@ export class AmbientIstanbulLife {
           const ang = (k / 12) * Math.PI * 2;
           const tx = boat.position.x + Math.cos(ang) * rad;
           const tz = boat.position.z + Math.sin(ang) * rad;
-          if (isWaterAt(tx, tz)) {
+          if (isHullInWater({ x: tx, z: tz }, boat.yaw, RIB_HULL, isWaterAt)) {
             boat.position.x = tx;
             boat.position.z = tz;
             boat.speed *= -0.3;

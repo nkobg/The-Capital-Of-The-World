@@ -15,7 +15,7 @@ interface WorldMapModalProps {
   hud: HudSnapshot;
   mapData: IstanbulMapData | null;
   onClose: () => void;
-  onFastTravel: (x: number, z: number, label?: string) => void;
+  onFastTravel: (x: number, z: number, label?: string, yaw?: number) => void;
 }
 
 const ISTANBUL_MAP_LABELS: Array<{ name: string; lat: number; lng: number; kind: 'landmark' | 'district' }> = [
@@ -367,7 +367,18 @@ export function WorldMapModal({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {hud.ferryPier && (
+              <button type="button" className="px-3 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 text-amber-200 text-xs font-medium cursor-pointer"
+                onClick={() => {
+                  const pier = hud.ferryPier;
+                  if (!pier) return;
+                  onFastTravel(pier.x, pier.z, `${pier.name} ferry pier`, pier.yaw);
+                  onClose();
+                }}>
+                Ferry · {hud.ferryPier.name}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setZoom((z) => THREEClamp(z * 1.3, 1, 14))}

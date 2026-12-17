@@ -175,7 +175,7 @@ export default function App() {
                 {hud.districtName}
               </div>
               <div className="text-[11px] text-stone-400 mt-0.5">
-                {hud.inBoat
+                {hud.inFerry ? `Paşabahçe · ${hud.speedKmh} km/h` : hud.inBoat
                   ? `Cabin RIB · ${hud.speedKmh} km/h`
                   : hud.inTaxi
                     ? `Istanbul Taksi · ${hud.speedKmh} km/h`
@@ -183,7 +183,7 @@ export default function App() {
                       ? 'Swimming Bosphorus'
                       : 'On Foot · Partner Following'}{' '}
                 ·{' '}
-                {hud.mapSource === 'osm-overpass'
+                {mapData?.is3mfWorld ? '3MF terrain' : hud.mapSource === 'osm-overpass'
                   ? `OSM Live (${hud.osmBuildingCount})`
                   : `GeoJSON (${hud.osmBuildingCount})`}
               </div>
@@ -274,7 +274,8 @@ export default function App() {
             onCameraLook={(dy, dp) => engineRef.current?.orbitCamera(dy, dp)}
             onToggleTaxi={() => engineRef.current?.handleToggleTaxi()}
             onInteract={() => engineRef.current?.handleInteract()}
-            inTaxi={hud.inTaxi || Boolean(hud.inBoat)}
+            inTaxi={hud.inTaxi || Boolean(hud.inBoat || hud.inFerry)}
+            ship={Boolean(hud.inFerry || hud.inBoat || hud.promptLabel?.startsWith('E · Ferry'))}
           />
         </>
       )}
@@ -292,8 +293,8 @@ export default function App() {
         hud={hud}
         mapData={mapData}
         onClose={() => setMapOpen(false)}
-        onFastTravel={(x, z, label) => {
-          void engineRef.current?.teleportToWorldPoint(x, z, label);
+        onFastTravel={(x, z, label, yaw) => {
+          void engineRef.current?.teleportToWorldPoint(x, z, label, yaw);
         }}
       />
 

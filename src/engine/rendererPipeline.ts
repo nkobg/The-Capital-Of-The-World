@@ -41,6 +41,7 @@ function wNoiseJs(x: number, z: number): number {
 /**
  * Synchronized Gerstner ocean height sampler matching vertex shader shore-damping & swell envelope.
  */
+const HARBOUR_SWELL = 0.18;
 export function sampleOceanWaveHeight(
   x: number,
   z: number,
@@ -57,7 +58,7 @@ export function sampleOceanWaveHeight(
   const tShore = THREE.MathUtils.clamp((-shoreDist - 1.5) / 14.5, 0, 1);
   const shoreDamp = THREE.MathUtils.lerp(0.24, 1.0, tShore * tShore * (3 - 2 * tShore));
   const swellGroup = 0.72 + 0.44 * wNoiseJs(x * 0.026 + elapsedSec * 0.032, z * 0.026 - elapsedSec * 0.024);
-  const ampScale = shoreDamp * swellGroup;
+  const ampScale = shoreDamp * swellGroup * HARBOUR_SWELL;
 
   let dispY = 0;
   for (const [dx, dz, steepness, wavelength, speedScale] of waves) {
@@ -412,11 +413,11 @@ export function createIstanbulGraphicsPipeline(
         float inMap = step(0.0, sdfUv.x) * step(sdfUv.x, 1.0) * step(0.0, sdfUv.y) * step(sdfUv.y, 1.0);
         float sdfNorm = texture2D(uShoreSdfMap, clamp(sdfUv, 0.0, 1.0)).r;
         float shoreDist = mix(-60.0, (sdfNorm - 0.5) * 160.0, inMap);
-        float shoreDamp = mix(0.24, 1.0, smoothstep(-1.5, -16.0, shoreDist));
+        float shoreDamp = mix(0.24, 1.0, smoothstep(1.5, 16.0, -shoreDist));
 
         // Low-frequency natural swell grouping envelope so waves organically vary across Bosphorus
         float swellGroup = 0.72 + 0.44 * wNoise(wp0.xz * 0.026 + vec2(uTime * 0.032, -uTime * 0.024));
-        float ampScale = shoreDamp * swellGroup;
+        float ampScale = shoreDamp * swellGroup * ${HARBOUR_SWELL};
 
         vec3 tangent = vec3(1.0, 0.0, 0.0);
         vec3 binormal = vec3(0.0, 0.0, 1.0);
@@ -551,9 +552,9 @@ export function createIstanbulGraphicsPipeline(
         ));
 
         vec3 N = normalize(vec3(
-          vWaveNormal.x + detailN.x * 0.62,
+          vWaveNormal.x + detailN.x * 0.31,
           max(0.24, vWaveNormal.y),
-          vWaveNormal.z + detailN.y * 0.62
+          vWaveNormal.z + detailN.y * 0.31
         ));
 
         vec3 V = normalize(uCamPos - vWorldPos);
@@ -572,8 +573,8 @@ export function createIstanbulGraphicsPipeline(
         vec3 transmittance = exp(-depthM * vec3(0.76, 0.22, 0.16));
 
         // Sea of Thieves-inspired deep sapphire-navy trough -> luminous teal-aquamarine shallow body
-        vec3 deepOceanTrough = vec3(0.015, 0.145, 0.255);
-        vec3 midEmeraldTeal = vec3(0.035, 0.445, 0.465);
+        vec3 deepOceanTrough = vec3(0.015, 0.086, 0.14);
+        vec3 midEmeraldTeal = vec3(0.04, 0.24, 0.29);
         vec3 volumeScatter = mix(midEmeraldTeal, deepOceanTrough, clamp(depthM * 0.14, 0.0, 1.0));
         vec3 underwaterCol = mix(volumeScatter, sandySeabed, transmittance);
 
@@ -581,7 +582,7 @@ export function createIstanbulGraphicsPipeline(
         float backLight = pow(max(dot(V, -L + N * 0.62), 0.0), 2.3);
         float crestTranslucency = smoothstep(0.18, 0.92, vWaveCrest);
         vec3 emeraldGlow = mix(vec3(0.06, 0.72, 0.63), vec3(0.32, 0.94, 0.78), crestTranslucency);
-        underwaterCol += emeraldGlow * (backLight * 0.95 + crestTranslucency * 0.34) * (0.55 + 0.55 * clamp(depthM * 0.2, 0.0, 1.0));
+        underwaterCol += emeraldGlow * (backLight * 0.18 + crestTranslucency * 0.08) * (0.55 + 0.55 * clamp(depthM * 0.2, 0.0, 1.0));
 
         // Sky dome & golden horizon reflection via Schlick Fresnel
         vec3 R = reflect(-V, N);

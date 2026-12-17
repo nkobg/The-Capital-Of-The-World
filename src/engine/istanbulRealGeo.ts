@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isTerrainWaterMask, sampleCoastalElevation } from './terrainRaster';
 import { GpsCoordinate, MAP_CONFIG } from '../config/gameConfig';
 
 export interface WorldPoint {
@@ -164,7 +165,7 @@ function sanitizeBlueprintDem(dem: TerraDemGrid) {
   if (!waterMask) return;
   const n = width * height;
 
-  const isPureWaterCell = (m: number) => m === 0 || (m & 8) !== 0 && (m & 6) === 0;
+  const isPureWaterCell = isTerrainWaterMask;
   const isLandOrDeck = (m: number) => (m & 6) !== 0 || ((m & 1) !== 0 && (m & 8) === 0);
 
   // 1. Identify corrupt negative cavities inside dry land/roads (elev < 0.35 on dry/road cells)
@@ -295,7 +296,7 @@ export function getBlueprintMaskTexture(): THREE.DataTexture | null {
     const isBridge = (m & 2) !== 0 && (m & 8) !== 0;
     const isRoad = (m & 2) !== 0;
     const isPier = (m & 4) !== 0;
-    const isWater = m === 0 || ((m & 8) !== 0 && (m & 6) === 0);
+    const isWater = isTerrainWaterMask(m);
     const isLand = !isWater || isBridge;
 
     const p = i * 4;
@@ -333,14 +334,19 @@ export async function loadTerraPrinterDem(): Promise<TerraDemGrid | null> {
         if (!metaRes.ok || !binRes.ok) return null;
         const meta = (await metaRes.json()) as Omit<TerraDemGrid, 'elevations' | 'waterMask'>;
         const buf = await binRes.arrayBuffer();
+        if (!Number.isInteger(meta.width) || !Number.isInteger(meta.height) ||
+            meta.width < 2 || meta.height < 2 ||
+            ![meta.minLat, meta.maxLat, meta.minLng, meta.maxLng].every(Number.isFinite) ||
+            meta.minLat >= meta.maxLat || meta.minLng >= meta.maxLng ||
+            buf.byteLength !== meta.width * meta.height * 4) return null;
         const elevations = new Float32Array(buf);
-        if (elevations.length < meta.width * meta.height) return null;
+        if (!elevations.every(Number.isFinite)) return null;
 
         let waterMask: Uint8Array | null = null;
         if (maskRes.ok) {
           const mbuf = await maskRes.arrayBuffer();
           const m = new Uint8Array(mbuf);
-          if (m.length >= meta.width * meta.height) {
+          if (m.length === meta.width * meta.height) {
             waterMask = m;
           }
         }
@@ -377,20 +383,7 @@ function sampleTerraDemElevation(lat: number, lng: number): number | null {
   }
   const u = ((lng - dem.minLng) / (dem.maxLng - dem.minLng)) * (dem.width - 1);
   const v = ((lat - dem.minLat) / (dem.maxLat - dem.minLat)) * (dem.height - 1);
-  const x0 = Math.floor(u);
-  const y0 = Math.floor(v);
-  const x1 = Math.min(dem.width - 1, x0 + 1);
-  const y1 = Math.min(dem.height - 1, y0 + 1);
-  const tx = u - x0;
-  const ty = v - y0;
-
-  const h00 = dem.elevations[y0 * dem.width + x0];
-  const h10 = dem.elevations[y0 * dem.width + x1];
-  const h01 = dem.elevations[y1 * dem.width + x0];
-  const h11 = dem.elevations[y1 * dem.width + x1];
-  const hx0 = h00 + (h10 - h00) * tx;
-  const hx1 = h01 + (h11 - h01) * tx;
-  return hx0 + (hx1 - hx0) * ty;
+  return sampleCoastalElevation(dem.elevations, dem.waterMask, dem.width, dem.height, u, v);
 }
 
 function sample3mfMaskAtLatLng(lat: number, lng: number): number | null {
@@ -453,12 +446,7 @@ export function isWaterAt(x: number, z: number): boolean {
     const gps = worldToLatLng(x, z, activeCenter);
     const mask = sample3mfMaskAtLatLng(gps.lat, gps.lng);
     if (mask !== null) {
-      // mask bits: 1 = dry terrain, 2 = road/bridge deck, 4 = pier, 8 = sea terrain
-      if ((mask & 2) !== 0 || (mask & 4) !== 0) return false;
-      if ((mask & 1) !== 0) return false;
-      if ((mask & 8) !== 0) return true;
-      // Outer void beyond TerraPrinter polygon counts as navigable outer Bosphorus sea
-      return true;
+      return isTerrainWaterMask(mask);
     }
   }
 
