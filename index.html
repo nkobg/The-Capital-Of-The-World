@@ -2,47 +2,97 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <script>
-      (function () {
-        try {
-          var wDesc = Object.getOwnPropertyDescriptor(window, 'fetch');
-          var pDesc =
-            typeof Window !== 'undefined' && Window.prototype
-              ? Object.getOwnPropertyDescriptor(Window.prototype, 'fetch')
-              : null;
-          if (
-            (wDesc && wDesc.get && !wDesc.set && wDesc.configurable !== false) ||
-            (!wDesc && pDesc && pDesc.get && !pDesc.set)
-          ) {
-            var currentFetch = window.fetch.bind(window);
-            Object.defineProperty(window, 'fetch', {
-              configurable: true,
-              enumerable: true,
-              get: function () {
-                return currentFetch;
-              },
-              set: function (fn) {
-                currentFetch = fn;
-              },
-            });
-          }
-        } catch (_e) {}
-      })();
-    </script>
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <title>The Capital Of The World</title>
-    <meta name="description" content="The Capital Of The World — 3D open-world game set in real-world Istanbul." />
-    <meta property="og:title" content="The Capital Of The World" />
-    <meta property="og:description" content="The Capital Of The World — 3D open-world game set in real-world Istanbul." />
-    <meta property="og:type" content="website" />
-    <meta name="twitter:card" content="summary_large_image" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=JetBrains+Mono:wght@500;600&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#1c2f36" />
+    <title>The Capital of the World · Istanbul</title>
   </head>
-  <body class="bg-stone-950 text-stone-100 overflow-hidden select-none">
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+  <body>
+    <canvas id="scene" aria-label="3D Istanbul waterfront"></canvas>
+    <div id="loading">Drawing Istanbul…</div>
+    <section id="intro" hidden>
+      <div>
+        <div class="stamp">
+          <svg viewBox="0 0 64 36" width="56" height="32" aria-hidden="true">
+            <g fill="none" stroke="currentColor" stroke-width="2">
+              <path
+                d="M4 27q7-4 14 0t14 0t14 0t14 0M12 32q7-4 14 0t14 0t14 0M17 23a15 15 0 0 1 30 0M32 0v5M13 6l4 5m34-5-4 5M5 18l7 1m46-1-7 1"
+              />
+            </g></svg
+          >İstanbul &nbsp; / &nbsp; Golden hour
+        </div>
+        <h1>The Capital<br /><em>of the World</em></h1>
+        <p>One afternoon in Istanbul. Just the two of you.</p>
+        <button id="start" class="gold">Start exploring <span>→</span></button
+        ><button id="options">Settings</button>
+      </div>
+    </section>
+    <section id="hud" hidden>
+      <div id="task">
+        <div id="place"></div>
+        <strong id="objective"></strong>
+        <div id="route"></div>
+      </div>
+      <nav>
+        <button id="albumBtn" aria-label="Memories" title="Memories (J)">
+          <svg viewBox="0 0 24 24">
+            <path d="M5 4h16v13H5zM2 8v12h15M6 16l6-6 4 4 2-2 3 3" />
+            <circle cx="17" cy="8" r="1.2" /></svg
+          ><span id="count">0/3</span></button
+        ><button id="mapBtn" aria-label="Map" title="Map (M)">
+          <svg viewBox="0 0 24 24"><path d="M3 5l6-2 6 2 6-2v16l-6 2-6-2-6 2zM9 3v16m6-14v16" /></svg></button
+        ><button id="pauseBtn" title="Menu (Esc)" aria-label="Pause">
+          <svg viewBox="0 0 24 24"><path stroke-width="4" d="M8 5v14m8-14v14" /></svg>
+        </button>
+      </nav>
+      <div id="diamond" hidden></div>
+      <button id="radar" aria-label="Open street map">
+        <canvas width="304" height="304" id="mini"></canvas>
+      </button>
+      <div id="status"></div>
+      <div id="tips">
+        <b>WASD</b> move &nbsp; <b>Shift</b> run &nbsp; Drag to look &nbsp; <b>E</b> interact &nbsp;
+        <b>M</b> map
+      </div>
+      <div id="stick"><div></div></div>
+      <button id="use" class="gold" hidden></button>
+      <div id="hint" hidden></div>
+      <div id="toast" role="status" hidden></div>
+    </section>
+    <dialog id="panel">
+      <div class="bar">
+        <h2 id="subject"></h2>
+        <button id="close" aria-label="Close">×</button>
+      </div>
+      <section id="map" hidden>
+        <canvas id="atlas" width="1000" height="550"></canvas>
+        <p>Jump to a stop or pick up a vehicle. Your memories stay with you.</p>
+        <div id="places"></div>
+      </section>
+      <section id="prefs" hidden>
+        <label
+          >Graphics<select id="quality">
+            <option>Auto</option>
+            <option>High</option>
+            <option>Eco</option>
+          </select></label
+        >
+        <label>Sound<button id="mute">On</button></label>
+        <label>Your jacket<input id="coat0" type="color" value="#263e57" /></label
+        ><label>Partner’s jacket<input id="coat1" type="color" value="#a92f39" /></label>
+        <p id="controls">
+          Walk with WASD or arrows. Hold Shift to run. Drag to look around. Scroll to zoom. Use E or Space at a
+          stop, vehicle or memory. In a taxi or boat, steer with A/D and brake or reverse with S. H sounds the
+          horn.
+        </p>
+        <button class="gold" id="resume">Keep exploring</button>
+      </section>
+      <section id="album" hidden></section>
+      <section id="moment" hidden>
+        <img alt="Your latest memory" id="picture" />
+        <blockquote id="quote"></blockquote>
+        <button class="gold" id="continue">Keep walking</button>
+      </section>
+    </dialog>
+    <script type="module" src="./src/main.ts"></script>
   </body>
 </html>
-
