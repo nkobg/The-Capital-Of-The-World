@@ -1,4 +1,4 @@
-import { Sliders, Volume2, VolumeX } from 'lucide-react';
+import { Map, Sliders, Volume2, VolumeX } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AssetPackOptions,
@@ -10,6 +10,7 @@ import { MissionOverlay } from './components/MissionOverlay';
 import { MobileTouchControls } from './components/MobileTouchControls';
 import { StudioDrawer } from './components/StudioDrawer';
 import { TitleScreen } from './components/TitleScreen';
+import { WorldMapModal } from './components/WorldMapModal';
 import {
   DEFAULT_GRAPHICS_CONFIG,
   GraphicsConfig,
@@ -66,6 +67,7 @@ export default function App() {
   const [dialogue, setDialogue] = useState<DialogueState | null>(null);
   const [memoryGallery, setMemoryGallery] = useState<MemoryGalleryPayload | null>(null);
   const [studioOpen, setStudioOpen] = useState(false);
+  const [mapOpen, setMapOpen] = useState(false);
   const [muted, setMuted] = useState(false);
   const [graphics, setGraphics] = useState<GraphicsConfig>(DEFAULT_GRAPHICS_CONFIG);
   const [assetPackOptions, setAssetPackOptions] = useState<AssetPackOptions>(
@@ -109,17 +111,26 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+
       if (e.code === 'Tab' && mode === 'playing') {
         e.preventDefault();
+        setMapOpen(false);
         setStudioOpen((prev) => !prev);
+      } else if (e.code === 'KeyM' && !e.repeat && mode === 'playing') {
+        e.preventDefault();
+        setStudioOpen(false);
+        setMapOpen((prev) => !prev);
       } else if (e.code === 'Escape') {
-        if (memoryGallery) setMemoryGallery(null);
+        if (mapOpen) setMapOpen(false);
+        else if (memoryGallery) setMemoryGallery(null);
         else if (studioOpen) setStudioOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [mode, memoryGallery, studioOpen]);
+  }, [mode, mapOpen, memoryGallery, studioOpen]);
 
   const handleToggleMute = () => {
     const next = !muted;
@@ -164,9 +175,13 @@ export default function App() {
                 {hud.districtName}
               </div>
               <div className="text-[11px] text-stone-400 mt-0.5">
-                {hud.inTaxi
-                  ? `Istanbul Taksi · ${hud.speedKmh} km/h`
-                  : 'On Foot · Partner Following'}{' '}
+                {hud.inBoat
+                  ? `Cabin RIB · ${hud.speedKmh} km/h`
+                  : hud.inTaxi
+                    ? `Istanbul Taksi · ${hud.speedKmh} km/h`
+                    : hud.isSwimming
+                      ? 'Swimming Bosphorus'
+                      : 'On Foot · Partner Following'}{' '}
                 ·{' '}
                 {hud.mapSource === 'osm-overpass'
                   ? `OSM Live (${hud.osmBuildingCount})`
@@ -209,6 +224,14 @@ export default function App() {
               </button>
               <button
                 type="button"
+                onClick={() => setMapOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-stone-950/88 hover:bg-stone-900 text-stone-100 text-xs font-medium border border-white/15 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Map className="w-3.5 h-3.5 text-amber-400" />
+                Map (M)
+              </button>
+              <button
+                type="button"
                 onClick={() => setStudioOpen(true)}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-stone-950/88 hover:bg-stone-900 text-stone-100 text-xs font-medium border border-white/15 transition-colors cursor-pointer whitespace-nowrap"
               >
@@ -233,8 +256,8 @@ export default function App() {
           </div>
 
           {/* Bottom-Left GTA-Style Mini-Map Radar (hidden behind mobile stick on small portrait screens if overlapping, positioned cleanly on md+ and top-left/above on mobile) */}
-          <div className="hidden md:block fixed bottom-5 left-5 z-10 pointer-events-none">
-            <MiniMapRadar hud={hud} mapData={mapData} />
+          <div className="hidden md:block fixed bottom-5 left-5 z-10">
+            <MiniMapRadar hud={hud} mapData={mapData} onOpenFullMap={() => setMapOpen(true)} />
           </div>
 
           {/* GTA Mission Banners, Dialogue & Interaction Prompt */}
@@ -251,7 +274,7 @@ export default function App() {
             onCameraLook={(dy, dp) => engineRef.current?.orbitCamera(dy, dp)}
             onToggleTaxi={() => engineRef.current?.handleToggleTaxi()}
             onInteract={() => engineRef.current?.handleInteract()}
-            inTaxi={hud.inTaxi}
+            inTaxi={hud.inTaxi || Boolean(hud.inBoat)}
           />
         </>
       )}
@@ -262,6 +285,17 @@ export default function App() {
           {toast}
         </div>
       )}
+
+      {/* Full Interactive 3MF Istanbul World Map (Press M or click Minimap) */}
+      <WorldMapModal
+        open={mapOpen}
+        hud={hud}
+        mapData={mapData}
+        onClose={() => setMapOpen(false)}
+        onFastTravel={(x, z, label) => {
+          void engineRef.current?.teleportToWorldPoint(x, z, label);
+        }}
+      />
 
       {/* MemoryGallery Photo & MP3 Modal */}
       <MemoryGalleryModal

@@ -161,10 +161,10 @@ export const AVATAR_CONFIG: {
 // ----------------------------------------------------------------------------
 export const DEFAULT_GRAPHICS_CONFIG: GraphicsConfig = {
   aaMode: 'SMAA',
-  bloomEnabled: true,
-  bloomStrength: 0.36,
-  bloomRadius: 0.52,
-  bloomThreshold: 0.85,
+  bloomEnabled: false,
+  bloomStrength: 0,
+  bloomRadius: 0,
+  bloomThreshold: 1.0,
   ssaoEnabled: true,
   sharpness: 0.84,
   pixelRatioCap: 2,

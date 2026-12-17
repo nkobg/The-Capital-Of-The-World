@@ -10,6 +10,68 @@ import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
 import { createSeafoamMaskTexture, createWaterWaveNormalMap } from '../assets-pack/pbrTextureForge';
 import { GraphicsConfig } from '../config/gameConfig';
 
+export interface WaterExclusionHull {
+  x: number;
+  z: number;
+  yaw: number;
+  halfWidth: number;
+  halfLength: number;
+  speed?: number;
+}
+
+function wHashJs(ix: number, iz: number): number {
+  const s = Math.sin(ix * 127.1 + iz * 311.7) * 43758.5453123;
+  return s - Math.floor(s);
+}
+
+function wNoiseJs(x: number, z: number): number {
+  const ix = Math.floor(x);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fz = z - iz;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uz = fz * fz * (3 - 2 * fz);
+  const a = wHashJs(ix, iz);
+  const b = wHashJs(ix + 1, iz);
+  const c = wHashJs(ix, iz + 1);
+  const d = wHashJs(ix + 1, iz + 1);
+  return (a + (b - a) * ux) * (1 - uz) + (c + (d - c) * ux) * uz;
+}
+
+/**
+ * Synchronized Gerstner ocean height sampler matching vertex shader shore-damping & swell envelope.
+ */
+export function sampleOceanWaveHeight(
+  x: number,
+  z: number,
+  elapsedSec: number,
+  shoreDist = -24,
+): number {
+  const waves: Array<[number, number, number, number, number]> = [
+    [0.84, 0.54, 0.27, 27.4, 0.72],
+    [-0.58, 0.81, 0.22, 16.9, 0.84],
+    [0.95, -0.31, 0.16, 10.7, 0.94],
+    [-0.27, -0.96, 0.12, 6.4, 1.02],
+    [0.41, 0.91, 0.08, 3.8, 1.12],
+  ];
+  const tShore = THREE.MathUtils.clamp((-shoreDist - 1.5) / 14.5, 0, 1);
+  const shoreDamp = THREE.MathUtils.lerp(0.24, 1.0, tShore * tShore * (3 - 2 * tShore));
+  const swellGroup = 0.72 + 0.44 * wNoiseJs(x * 0.026 + elapsedSec * 0.032, z * 0.026 - elapsedSec * 0.024);
+  const ampScale = shoreDamp * swellGroup;
+
+  let dispY = 0;
+  for (const [dx, dz, steepness, wavelength, speedScale] of waves) {
+    const k = (Math.PI * 2) / wavelength;
+    const c = Math.sqrt(9.8 / k) * speedScale;
+    const len = Math.hypot(dx, dz);
+    const nx = dx / len;
+    const nz = dz / len;
+    const f = k * (nx * x + nz * z - c * elapsedSec);
+    dispY += ((steepness * ampScale) / k) * Math.sin(f);
+  }
+  return 0.15 + dispY;
+}
+
 export interface GraphicsPipeline {
   renderer: THREE.WebGLRenderer;
   composer: EffectComposer | null;
@@ -23,10 +85,16 @@ export interface GraphicsPipeline {
   skyMaterial: THREE.ShaderMaterial;
   isSoftwareGl: boolean;
   setShoreSdfTexture: (tex: THREE.DataTexture, halfExtent?: number) => void;
+  setBlueprintWaterMask: (
+    tex: THREE.DataTexture,
+    bounds: { minX: number; maxX: number; minZ: number; maxZ: number },
+  ) => void;
+  setWaterExclusionHulls: (hulls: WaterExclusionHull[]) => void;
+  setAdaptiveQuality: (tier: 'high' | 'balanced' | 'fast', baseCfg: GraphicsConfig) => void;
   applyConfig: (cfg: GraphicsConfig) => void;
   resize: (width: number, height: number, camera: THREE.PerspectiveCamera) => void;
   renderFrame: () => void;
-  updateAtmosphere: (elapsedSec: number, focusX: number, focusZ: number) => void;
+  updateAtmosphere: (elapsedSec: number, focusX: number, focusZ: number, focusY?: number) => void;
   dispose: () => void;
 }
 
@@ -123,7 +191,7 @@ export function createIstanbulGraphicsPipeline(
 
   // Crisp Istanbul Sunlit Sky Dome (Cerulean zenith -> Warm Golden-Hour Horizon, matching images_0a1c871b)
   const sunDirection = new THREE.Vector3(-0.55, 0.34, 0.76).normalize();
-  scene.fog = new THREE.FogExp2('#dfae84', 0.00115);
+  scene.fog = new THREE.FogExp2('#dfae84', 0.00048);
 
   const skyMaterial = new THREE.ShaderMaterial({
     side: THREE.BackSide,
@@ -184,8 +252,8 @@ export function createIstanbulGraphicsPipeline(
         col = mix(col, zenith, smoothstep(0.22, 0.78, h));
 
         float sunAmt = max(dot(d, normalize(uSunDir)), 0.0);
-        col += vec3(1.0, 0.72, 0.36) * pow(sunAmt, 7.0) * 0.42;
-        col += vec3(1.0, 0.96, 0.82) * smoothstep(0.996, 0.9994, sunAmt) * 2.4;
+        col += vec3(1.0, 0.72, 0.36) * pow(sunAmt, 7.0) * 0.32;
+        col += vec3(1.0, 0.94, 0.80) * smoothstep(0.996, 0.9994, sunAmt) * 1.15;
 
         // Soft drifting cumulus clouds lit by golden hour sun
         if (h > 0.03) {
@@ -200,7 +268,7 @@ export function createIstanbulGraphicsPipeline(
       }
     `,
   });
-  const skyDome = new THREE.Mesh(new THREE.SphereGeometry(950, 36, 24), skyMaterial);
+  const skyDome = new THREE.Mesh(new THREE.SphereGeometry(6200, 36, 24), skyMaterial);
   scene.add(skyDome);
 
   // Sky-Matched PMREM Environment Map so wet cobblestone puddles, glass & metal reflect the true Istanbul sky!
@@ -220,10 +288,10 @@ export function createIstanbulGraphicsPipeline(
   const sunLight = new THREE.DirectionalLight('#ffd096', 2.8);
   sunLight.position.copy(sunDirection).multiplyScalar(190);
   sunLight.castShadow = !isSoftwareGl;
-  sunLight.shadow.mapSize.set(2048, 2048);
+  sunLight.shadow.mapSize.set(1536, 1536);
   sunLight.shadow.camera.near = 20;
-  sunLight.shadow.camera.far = 420;
-  const shadowBounds = 82;
+  sunLight.shadow.camera.far = 520;
+  const shadowBounds = 115;
   sunLight.shadow.camera.left = -shadowBounds;
   sunLight.shadow.camera.right = shadowBounds;
   sunLight.shadow.camera.top = shadowBounds;
@@ -243,20 +311,22 @@ export function createIstanbulGraphicsPipeline(
   defaultShoreSdf.needsUpdate = true;
   const waterNormalMap = createWaterWaveNormalMap(maxAniso);
   const foamMaskMap = createSeafoamMaskTexture(maxAniso);
+  let seaPartNormalTex: THREE.DataTexture | null = null;
+  let pipelineDisposed = false;
 
-  // Foreground-Dense Adaptive Ocean Mesh: concentrates <1.1m vertex spacing along playable coastline!
-  const waterGeo = new THREE.PlaneGeometry(2600, 2600, 280, 280);
+  // Foreground-Dense Adaptive Ocean Mesh: concentrates <1.2m vertex spacing near camera across 3600m span!
+  const waterGeo = new THREE.PlaneGeometry(3600, 3600, 280, 280);
   waterGeo.rotateX(-Math.PI / 2);
   const wPos = waterGeo.attributes.position;
   for (let i = 0; i < wPos.count; i++) {
     const x = wPos.getX(i);
     const z = wPos.getZ(i);
-    const nx = x / 1300;
-    const nz = z / 1300;
+    const nx = x / 1800;
+    const nz = z / 1800;
     const wx =
-      Math.sign(nx) * (0.14 * Math.abs(nx) + 0.86 * Math.pow(Math.abs(nx), 2.35)) * 1300;
+      Math.sign(nx) * (0.14 * Math.abs(nx) + 0.86 * Math.pow(Math.abs(nx), 2.35)) * 1800;
     const wz =
-      Math.sign(nz) * (0.14 * Math.abs(nz) + 0.86 * Math.pow(Math.abs(nz), 2.35)) * 1300;
+      Math.sign(nz) * (0.14 * Math.abs(nz) + 0.86 * Math.pow(Math.abs(nz), 2.35)) * 1800;
     wPos.setXYZ(i, wx, wPos.getY(i), wz);
   }
   wPos.needsUpdate = true;
@@ -269,11 +339,18 @@ export function createIstanbulGraphicsPipeline(
       uSunDir: { value: sunDirection.clone() },
       uCamPos: { value: camera.position.clone() },
       uFogColor: { value: new THREE.Color('#dfae84') },
-      uFogDensity: { value: 0.00115 },
+      uFogDensity: { value: 0.00048 },
       uShoreSdfMap: { value: defaultShoreSdf },
       uShoreHalfExtent: { value: 950 },
+      uBlueprintMask: { value: defaultShoreSdf },
+      uBlueprintBounds: { value: new THREE.Vector4(-1, 1, -1, 1) },
+      uUseBlueprintMask: { value: 0 },
       uWaterNormalMap: { value: waterNormalMap },
+      uSeaPartNormalMap: { value: waterNormalMap },
       uFoamMaskMap: { value: foamMaskMap },
+      uBoatCount: { value: 0 },
+      uBoatCenter: { value: Array.from({ length: 10 }, () => new THREE.Vector4()) },
+      uBoatExtent: { value: Array.from({ length: 10 }, () => new THREE.Vector3(1.4, 3.6, 0.0)) },
     },
     vertexShader: `
       uniform float uTime;
@@ -327,10 +404,10 @@ export function createIstanbulGraphicsPipeline(
       }
 
       void main() {
-        vec3 p = position;
+        vec3 wp0 = (modelMatrix * vec4(position, 1.0)).xyz;
         vec2 sdfUv = vec2(
-          p.x / (2.0 * uShoreHalfExtent) + 0.5,
-          0.5 - p.z / (2.0 * uShoreHalfExtent)
+          wp0.x / (2.0 * uShoreHalfExtent) + 0.5,
+          0.5 - wp0.z / (2.0 * uShoreHalfExtent)
         );
         float inMap = step(0.0, sdfUv.x) * step(sdfUv.x, 1.0) * step(0.0, sdfUv.y) * step(sdfUv.y, 1.0);
         float sdfNorm = texture2D(uShoreSdfMap, clamp(sdfUv, 0.0, 1.0)).r;
@@ -338,26 +415,25 @@ export function createIstanbulGraphicsPipeline(
         float shoreDamp = mix(0.24, 1.0, smoothstep(-1.5, -16.0, shoreDist));
 
         // Low-frequency natural swell grouping envelope so waves organically vary across Bosphorus
-        float swellGroup = 0.72 + 0.44 * wNoise(p.xz * 0.026 + vec2(uTime * 0.032, -uTime * 0.024));
+        float swellGroup = 0.72 + 0.44 * wNoise(wp0.xz * 0.026 + vec2(uTime * 0.032, -uTime * 0.024));
         float ampScale = shoreDamp * swellGroup;
 
         vec3 tangent = vec3(1.0, 0.0, 0.0);
         vec3 binormal = vec3(0.0, 0.0, 1.0);
 
         vec3 disp = vec3(0.0);
-        disp += gerstnerWave(p.xz, vec2(0.84, 0.54), 0.27 * ampScale, 27.4, 0.72, tangent, binormal);
-        disp += gerstnerWave(p.xz, vec2(-0.58, 0.81), 0.22 * ampScale, 16.9, 0.84, tangent, binormal);
-        disp += gerstnerWave(p.xz, vec2(0.95, -0.31), 0.16 * ampScale, 10.7, 0.94, tangent, binormal);
-        disp += gerstnerWave(p.xz, vec2(-0.27, -0.96), 0.12 * ampScale, 6.4, 1.02, tangent, binormal);
-        disp += gerstnerWave(p.xz, vec2(0.41, 0.91), 0.08 * ampScale, 3.8, 1.12, tangent, binormal);
-        p += disp;
+        disp += gerstnerWave(wp0.xz, vec2(0.84, 0.54), 0.27 * ampScale, 27.4, 0.72, tangent, binormal);
+        disp += gerstnerWave(wp0.xz, vec2(-0.58, 0.81), 0.22 * ampScale, 16.9, 0.84, tangent, binormal);
+        disp += gerstnerWave(wp0.xz, vec2(0.95, -0.31), 0.16 * ampScale, 10.7, 0.94, tangent, binormal);
+        disp += gerstnerWave(wp0.xz, vec2(-0.27, -0.96), 0.12 * ampScale, 6.4, 1.02, tangent, binormal);
+        disp += gerstnerWave(wp0.xz, vec2(0.41, 0.91), 0.08 * ampScale, 3.8, 1.12, tangent, binormal);
+        vec3 worldPosFinal = wp0 + disp;
 
         vWaveHeight = disp.y;
         vWaveCrest = clamp((disp.y + 0.12) * 1.45, 0.0, 1.0);
         vWaveNormal = normalize(cross(binormal, tangent));
-        vec4 wp = modelMatrix * vec4(p, 1.0);
-        vWorldPos = wp.xyz;
-        gl_Position = projectionMatrix * viewMatrix * wp;
+        vWorldPos = worldPosFinal;
+        gl_Position = projectionMatrix * viewMatrix * vec4(worldPosFinal, 1.0);
       }
     `,
     fragmentShader: `
@@ -368,8 +444,15 @@ export function createIstanbulGraphicsPipeline(
       uniform float uFogDensity;
       uniform sampler2D uShoreSdfMap;
       uniform float uShoreHalfExtent;
+      uniform sampler2D uBlueprintMask;
+      uniform vec4 uBlueprintBounds;
+      uniform float uUseBlueprintMask;
       uniform sampler2D uWaterNormalMap;
+      uniform sampler2D uSeaPartNormalMap;
       uniform sampler2D uFoamMaskMap;
+      uniform int uBoatCount;
+      uniform vec4 uBoatCenter[10];
+      uniform vec3 uBoatExtent[10];
       varying vec3 vWorldPos;
       varying vec3 vWaveNormal;
       varying float vWaveCrest;
@@ -391,7 +474,9 @@ export function createIstanbulGraphicsPipeline(
       }
 
       vec3 sampleTangentNormal(vec2 uv) {
-        return texture2D(uWaterNormalMap, uv).xyz * 2.0 - 1.0;
+        vec3 baseN = texture2D(uWaterNormalMap, uv).xyz * 2.0 - 1.0;
+        vec3 seaPartN = texture2D(uSeaPartNormalMap, uv * 1.45).xyz * 2.0 - 1.0;
+        return normalize(mix(baseN, seaPartN, 0.55));
       }
 
       void main() {
@@ -402,6 +487,44 @@ export function createIstanbulGraphicsPipeline(
         float inMap = step(0.0, sdfUv.x) * step(sdfUv.x, 1.0) * step(0.0, sdfUv.y) * step(sdfUv.y, 1.0);
         float sdfNorm = texture2D(uShoreSdfMap, clamp(sdfUv, 0.0, 1.0)).r;
         float shoreDist = mix(-60.0, (sdfNorm - 0.5) * 160.0, inMap);
+
+        // Discard water inside boat hulls + accumulate Kelvin V-wake & stern prop-wash envelope
+        float minBoatOutsideDist = 99.0;
+        float kelvinWakeFoam = 0.0;
+        for (int bi = 0; bi < 10; bi++) {
+          if (bi >= uBoatCount) break;
+          vec4 bc = uBoatCenter[bi];
+          vec3 be = uBoatExtent[bi];
+          vec2 rel = vWorldPos.xz - bc.xy;
+          float localRight = rel.x * bc.z - rel.y * bc.w;
+          float localFwd = rel.x * bc.w + rel.y * bc.z;
+          float bowTaper = mix(1.0, 0.36, smoothstep(0.15 * be.y, be.y, localFwd));
+          float effHalfW = be.x * bowTaper;
+          float dxB = abs(localRight) - effHalfW;
+          float dzB = abs(localFwd) - be.y;
+          float hullSdf = length(max(vec2(dxB, dzB), 0.0)) + min(max(dxB, dzB), 0.0);
+          if (hullSdf < -0.05) {
+            discard;
+          }
+          minBoatOutsideDist = min(minBoatOutsideDist, hullSdf);
+
+          float shipSpeed = be.z;
+          if (shipSpeed > 0.6 && localFwd < be.y * 0.8 && localFwd > -34.0) {
+            float aftDist = max(0.0, -be.y * 0.55 - localFwd);
+            float wakeLenFactor = clamp(shipSpeed / 16.0, 0.15, 1.0);
+            float maxTrail = mix(8.0, 32.0, wakeLenFactor);
+            if (aftDist > 0.0 && aftDist < maxTrail) {
+              float trailFade = 1.0 - smoothstep(1.5, maxTrail, aftDist);
+              float kelvinHalfArm = be.x * 0.62 + aftDist * 0.353;
+              float armDist = abs(abs(localRight) - kelvinHalfArm);
+              float vLine = 1.0 - smoothstep(0.35, 1.55 + aftDist * 0.06, armDist);
+              float propWash = (1.0 - smoothstep(0.2, be.x * 1.15 + aftDist * 0.08, abs(localRight)))
+                             * (1.0 - smoothstep(0.0, maxTrail * 0.62, aftDist));
+              float ripplePhase = sin(aftDist * 2.2 - uTime * 7.5) * 0.5 + 0.5;
+              kelvinWakeFoam = max(kelvinWakeFoam, (vLine * 0.78 + propWash * (0.45 + 0.35 * ripplePhase)) * trailFade * wakeLenFactor);
+            }
+          }
+        }
 
         float camDist = length(uCamPos - vWorldPos);
         float detailFade = smoothstep(540.0, 35.0, camDist);
@@ -487,21 +610,30 @@ export function createIstanbulGraphicsPipeline(
         // Whitecaps + trailing lacy streaks behind steep crests
         float crestWhitecap = smoothstep(0.46, 0.94, vWaveCrest + (foamLace1 - 0.32) * 0.42) * smoothstep(0.24, 0.68, lacyFoam);
 
-        float totalFoam = clamp(shoreWashFoam * 0.96 + waterlineFoam * 0.92 + crestWhitecap * 0.78, 0.0, 1.0);
+        float boatWakeFoam = ((1.0 - smoothstep(0.0, 1.15, minBoatOutsideDist)) * 0.75 + kelvinWakeFoam * 1.15) * smoothstep(0.14, 0.56, lacyFoam);
+        float totalFoam = clamp(shoreWashFoam * 0.96 + waterlineFoam * 0.92 + crestWhitecap * 0.78 + boatWakeFoam * 0.95, 0.0, 1.0);
         vec3 foamCol = mix(vec3(0.86, 0.96, 0.98), vec3(1.0, 0.99, 0.95), max(dot(N, L), 0.0));
         col = mix(col, foamCol, totalFoam * 0.92);
 
-        // Pinpoint solar sparkles across high-frequency wave facets
+        // Natural solar glints without artificial bloom flare
         vec3 H = normalize(L + V);
-        float microGlint = pow(max(dot(N, H), 0.0), 480.0);
-        float warmBloomGlint = pow(max(dot(N, H), 0.0), 36.0);
-        col += vec3(1.0, 0.95, 0.80) * microGlint * 4.4;
-        col += vec3(1.0, 0.74, 0.42) * warmBloomGlint * 0.36;
+        float microGlint = pow(max(dot(N, H), 0.0), 420.0);
+        col += vec3(1.0, 0.95, 0.84) * microGlint * 1.15;
 
         float fogFactor = 1.0 - exp(-pow(camDist * uFogDensity, 2.0));
         col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
 
         float dynamicShoreAlpha = smoothstep(0.90, -0.35, shoreDist - vWaveHeight * 1.45);
+        if (uUseBlueprintMask > 0.5) {
+          vec2 bpUv = vec2(
+            (vWorldPos.x - uBlueprintBounds.x) / max(1.0, uBlueprintBounds.y - uBlueprintBounds.x),
+            (uBlueprintBounds.w - vWorldPos.z) / max(1.0, uBlueprintBounds.w - uBlueprintBounds.z)
+          );
+          float inBp = step(0.0, bpUv.x) * step(bpUv.x, 1.0) * step(0.0, bpUv.y) * step(bpUv.y, 1.0);
+          float bpWater = texture2D(uBlueprintMask, clamp(bpUv, 0.0, 1.0)).b;
+          float canalAlpha = smoothstep(0.28, 0.60, bpWater);
+          dynamicShoreAlpha = mix(1.0, canalAlpha, inBp);
+        }
         float finalAlpha = clamp(mix(0.64, 0.99, smoothstep(0.05, 1.35, depthM) + totalFoam * 0.75) * dynamicShoreAlpha, 0.0, 0.99);
         gl_FragColor = vec4(col, finalAlpha);
       }
@@ -510,6 +642,26 @@ export function createIstanbulGraphicsPipeline(
   const waterMesh = new THREE.Mesh(waterGeo, waterMaterial);
   waterMesh.position.set(0, 0.15, 0);
   scene.add(waterMesh);
+
+  // Load user's sea_part normal map extracted from 3d assets/Map/sea_part.zip
+  void fetch('/assets/textures/sea/sea_part_normals_128.bin')
+    .then((res) => (res.ok ? res.arrayBuffer() : null))
+    .then((buf) => {
+      if (!buf || pipelineDisposed || buf.byteLength < 128 * 128 * 4) return;
+      const rgba = new Uint8Array(buf, 0, 128 * 128 * 4);
+      const tex = new THREE.DataTexture(rgba, 128, 128, THREE.RGBAFormat);
+      tex.colorSpace = THREE.NoColorSpace;
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.generateMipmaps = true;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.anisotropy = maxAniso;
+      tex.needsUpdate = true;
+      seaPartNormalTex = tex;
+      waterMaterial.uniforms.uSeaPartNormalMap.value = tex;
+    })
+    .catch(() => {});
 
   // EffectComposer Post-Processing ("DLSS 5-Style" Pipeline: Render -> SSAO -> Bloom -> AA -> Output -> CAS Sharpness)
   let composer: EffectComposer | null = null;
@@ -567,7 +719,7 @@ export function createIstanbulGraphicsPipeline(
     if (composer) composer.setPixelRatio(cap);
     if (ssaoPass) ssaoPass.enabled = cfg.ssaoEnabled;
     if (bloomPass) {
-      bloomPass.enabled = cfg.bloomEnabled;
+      bloomPass.enabled = cfg.bloomEnabled && cfg.bloomStrength > 0.005;
       bloomPass.strength = cfg.bloomStrength;
       bloomPass.radius = cfg.bloomRadius;
       bloomPass.threshold = cfg.bloomThreshold;
@@ -606,15 +758,19 @@ export function createIstanbulGraphicsPipeline(
     }
   };
 
-  const updateAtmosphere = (elapsedSec: number, focusX: number, focusZ: number) => {
+  const updateAtmosphere = (elapsedSec: number, focusX: number, focusZ: number, focusY = 0) => {
     waterMaterial.uniforms.uTime.value = elapsedSec;
     waterMaterial.uniforms.uCamPos.value.copy(camera.position);
     skyMaterial.uniforms.uTime.value = elapsedSec;
 
-    sunLight.target.position.set(focusX, 0, focusZ);
+    skyDome.position.set(focusX, 0, focusZ);
+    // Keep highest-density ocean vertices centered near the player in 64m snapped increments
+    waterMesh.position.set(Math.round(focusX / 64) * 64, 0.15, Math.round(focusZ / 64) * 64);
+
+    sunLight.target.position.set(focusX, focusY, focusZ);
     sunLight.position
       .copy(sunDirection)
-      .multiplyScalar(190)
+      .multiplyScalar(210)
       .add(sunLight.target.position);
   };
 
@@ -623,8 +779,63 @@ export function createIstanbulGraphicsPipeline(
     waterMaterial.uniforms.uShoreHalfExtent.value = halfExtent;
   };
 
+  const setBlueprintWaterMask = (
+    tex: THREE.DataTexture,
+    bounds: { minX: number; maxX: number; minZ: number; maxZ: number },
+  ) => {
+    waterMaterial.uniforms.uBlueprintMask.value = tex;
+    waterMaterial.uniforms.uBlueprintBounds.value.set(
+      bounds.minX,
+      bounds.maxX,
+      bounds.minZ,
+      bounds.maxZ,
+    );
+    waterMaterial.uniforms.uUseBlueprintMask.value = 1;
+  };
+
+  const setWaterExclusionHulls = (hulls: WaterExclusionHull[]) => {
+    const count = Math.min(10, hulls.length);
+    waterMaterial.uniforms.uBoatCount.value = count;
+    const centers = waterMaterial.uniforms.uBoatCenter.value as THREE.Vector4[];
+    const extents = waterMaterial.uniforms.uBoatExtent.value as THREE.Vector3[];
+    for (let i = 0; i < count; i++) {
+      const h = hulls[i];
+      centers[i].set(h.x, h.z, Math.cos(h.yaw), Math.sin(h.yaw));
+      extents[i].set(h.halfWidth, h.halfLength, Math.abs(h.speed ?? 0));
+    }
+  };
+
+  let lastAdaptiveTier: 'high' | 'balanced' | 'fast' = 'high';
+  const setAdaptiveQuality = (tier: 'high' | 'balanced' | 'fast', baseCfg: GraphicsConfig) => {
+    if (isSoftwareGl || tier === lastAdaptiveTier) return;
+    lastAdaptiveTier = tier;
+    if (tier === 'high') {
+      const cap = Math.min(window.devicePixelRatio, baseCfg.pixelRatioCap);
+      renderer.setPixelRatio(cap);
+      composer?.setPixelRatio(cap);
+      if (ssaoPass) ssaoPass.enabled = baseCfg.ssaoEnabled;
+      if (smaaPass) smaaPass.enabled = baseCfg.aaMode === 'SMAA';
+      if (fxaaPass) fxaaPass.enabled = baseCfg.aaMode === 'FXAA';
+    } else if (tier === 'balanced') {
+      const cap = Math.min(window.devicePixelRatio, Math.min(1.5, baseCfg.pixelRatioCap));
+      renderer.setPixelRatio(cap);
+      composer?.setPixelRatio(cap);
+      if (ssaoPass) ssaoPass.enabled = false;
+      if (smaaPass) smaaPass.enabled = false;
+      if (fxaaPass) fxaaPass.enabled = true;
+    } else {
+      renderer.setPixelRatio(1);
+      composer?.setPixelRatio(1);
+      if (ssaoPass) ssaoPass.enabled = false;
+      if (smaaPass) smaaPass.enabled = false;
+      if (fxaaPass) fxaaPass.enabled = false;
+    }
+  };
+
   const dispose = () => {
+    pipelineDisposed = true;
     defaultShoreSdf.dispose();
+    seaPartNormalTex?.dispose();
     waterNormalMap.dispose();
     foamMaskMap.dispose();
     envTexture.dispose();
@@ -651,6 +862,9 @@ export function createIstanbulGraphicsPipeline(
     skyMaterial,
     isSoftwareGl,
     setShoreSdfTexture,
+    setBlueprintWaterMask,
+    setWaterExclusionHulls,
+    setAdaptiveQuality,
     applyConfig,
     resize,
     renderFrame,

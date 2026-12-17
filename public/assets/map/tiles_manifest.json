@@ -1,0 +1,247 @@
+{
+  "origin": {
+    "lat": 41.0256,
+    "lng": 28.9744
+  },
+  "bounds": {
+    "minLat": 40.9742,
+    "maxLat": 41.06706,
+    "minLng": 28.91996,
+    "maxLng": 29.06811
+  },
+  "demWidth": 1024,
+  "demHeight": 844,
+  "galataTower": {
+    "x": -16.07,
+    "y": 45.53,
+    "z": -4.56,
+    "radiusM": 8.87,
+    "heightM": 62.8
+  },
+  "tiles": [
+    {
+      "id": "0_0",
+      "url": "/assets/map/tiles/tile_0_0.glb",
+      "centerX": -3465.0,
+      "centerZ": 4449.5,
+      "tris": 7272,
+      "bytes": 230772
+    },
+    {
+      "id": "0_1",
+      "url": "/assets/map/tiles/tile_0_1.glb",
+      "centerX": -3499.2,
+      "centerZ": 2638.7,
+      "tris": 61330,
+      "bytes": 3702196
+    },
+    {
+      "id": "0_2",
+      "url": "/assets/map/tiles/tile_0_2.glb",
+      "centerX": -3369.4,
+      "centerZ": 530.2,
+      "tris": 97505,
+      "bytes": 6516744
+    },
+    {
+      "id": "0_3",
+      "url": "/assets/map/tiles/tile_0_3.glb",
+      "centerX": -3003.1,
+      "centerZ": -1070.2,
+      "tris": 43183,
+      "bytes": 3037384
+    },
+    {
+      "id": "1_0",
+      "url": "/assets/map/tiles/tile_1_0.glb",
+      "centerX": -1469.3,
+      "centerZ": 4038.3,
+      "tris": 1925,
+      "bytes": 42616
+    },
+    {
+      "id": "1_1",
+      "url": "/assets/map/tiles/tile_1_1.glb",
+      "centerX": -1435.7,
+      "centerZ": 2561.1,
+      "tris": 116955,
+      "bytes": 7921976
+    },
+    {
+      "id": "1_2",
+      "url": "/assets/map/tiles/tile_1_2.glb",
+      "centerX": -1539.2,
+      "centerZ": 565.8,
+      "tris": 201904,
+      "bytes": 14167844
+    },
+    {
+      "id": "1_3",
+      "url": "/assets/map/tiles/tile_1_3.glb",
+      "centerX": -1459.2,
+      "centerZ": -1512.7,
+      "tris": 106731,
+      "bytes": 7299320
+    },
+    {
+      "id": "1_4",
+      "url": "/assets/map/tiles/tile_1_4.glb",
+      "centerX": -1174.7,
+      "centerZ": -3315.8,
+      "tris": 30356,
+      "bytes": 1853568
+    },
+    {
+      "id": "2_0",
+      "url": "/assets/map/tiles/tile_2_0.glb",
+      "centerX": 620.0,
+      "centerZ": 3830.2,
+      "tris": 1297,
+      "bytes": 29544
+    },
+    {
+      "id": "2_1",
+      "url": "/assets/map/tiles/tile_2_1.glb",
+      "centerX": 579.1,
+      "centerZ": 2549.5,
+      "tris": 82292,
+      "bytes": 5500852
+    },
+    {
+      "id": "2_2",
+      "url": "/assets/map/tiles/tile_2_2.glb",
+      "centerX": 584.1,
+      "centerZ": 579.5,
+      "tris": 87062,
+      "bytes": 5825820
+    },
+    {
+      "id": "2_3",
+      "url": "/assets/map/tiles/tile_2_3.glb",
+      "centerX": 621.9,
+      "centerZ": -1520.7,
+      "tris": 165863,
+      "bytes": 11667368
+    },
+    {
+      "id": "2_4",
+      "url": "/assets/map/tiles/tile_2_4.glb",
+      "centerX": 623.8,
+      "centerZ": -3543.1,
+      "tris": 95022,
+      "bytes": 6491600
+    },
+    {
+      "id": "3_0",
+      "url": "/assets/map/tiles/tile_3_0.glb",
+      "centerX": 2711.2,
+      "centerZ": 4677.1,
+      "tris": 6574,
+      "bytes": 158928
+    },
+    {
+      "id": "3_1",
+      "url": "/assets/map/tiles/tile_3_1.glb",
+      "centerX": 2758.1,
+      "centerZ": 2585.5,
+      "tris": 18966,
+      "bytes": 861744
+    },
+    {
+      "id": "3_2",
+      "url": "/assets/map/tiles/tile_3_2.glb",
+      "centerX": 2717.6,
+      "centerZ": 592.1,
+      "tris": 39530,
+      "bytes": 2228500
+    },
+    {
+      "id": "3_3",
+      "url": "/assets/map/tiles/tile_3_3.glb",
+      "centerX": 2674.4,
+      "centerZ": -1530.5,
+      "tris": 62324,
+      "bytes": 4051500
+    },
+    {
+      "id": "3_4",
+      "url": "/assets/map/tiles/tile_3_4.glb",
+      "centerX": 2666.6,
+      "centerZ": -3555.1,
+      "tris": 84740,
+      "bytes": 5747560
+    },
+    {
+      "id": "4_0",
+      "url": "/assets/map/tiles/tile_4_0.glb",
+      "centerX": 4759.0,
+      "centerZ": 4617.5,
+      "tris": 109449,
+      "bytes": 7645812
+    },
+    {
+      "id": "4_1",
+      "url": "/assets/map/tiles/tile_4_1.glb",
+      "centerX": 4717.5,
+      "centerZ": 2596.4,
+      "tris": 122056,
+      "bytes": 8329720
+    },
+    {
+      "id": "4_2",
+      "url": "/assets/map/tiles/tile_4_2.glb",
+      "centerX": 4760.6,
+      "centerZ": 585.5,
+      "tris": 82825,
+      "bytes": 5616812
+    },
+    {
+      "id": "4_3",
+      "url": "/assets/map/tiles/tile_4_3.glb",
+      "centerX": 4770.0,
+      "centerZ": -1504.4,
+      "tris": 49837,
+      "bytes": 2879636
+    },
+    {
+      "id": "4_4",
+      "url": "/assets/map/tiles/tile_4_4.glb",
+      "centerX": 4453.6,
+      "centerZ": -3358.0,
+      "tris": 29425,
+      "bytes": 1915640
+    },
+    {
+      "id": "5_0",
+      "url": "/assets/map/tiles/tile_5_0.glb",
+      "centerX": 6233.7,
+      "centerZ": 3896.5,
+      "tris": 9349,
+      "bytes": 623796
+    },
+    {
+      "id": "5_1",
+      "url": "/assets/map/tiles/tile_5_1.glb",
+      "centerX": 6814.0,
+      "centerZ": 2600.5,
+      "tris": 90277,
+      "bytes": 6096312
+    },
+    {
+      "id": "5_2",
+      "url": "/assets/map/tiles/tile_5_2.glb",
+      "centerX": 6622.1,
+      "centerZ": 574.7,
+      "tris": 35702,
+      "bytes": 2203088
+    },
+    {
+      "id": "5_3",
+      "url": "/assets/map/tiles/tile_5_3.glb",
+      "centerX": 6072.1,
+      "centerZ": -1157.7,
+      "tris": 8556,
+      "bytes": 526204
+    }
+  ]
+}

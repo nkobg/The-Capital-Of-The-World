@@ -1,6 +1,6 @@
 {
-  "name": "Istanbul Golden Hour — 3D Open World",
-  "description": "Modular 3D WebGL2 open-world game set in real-world Karaköy & Galata, Istanbul, featuring custom avatars, drivable taxis, Bosphorus shaders, and a JSON-driven mission engine.",
+  "name": "The Capital Of The World",
+  "description": "The Capital Of The World — 3D open-world adventure set in real-world Istanbul, built over the TerraPrinter 3MF city blueprint with drivable taxis, ferries, trams, and authentic neighborhood architecture.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

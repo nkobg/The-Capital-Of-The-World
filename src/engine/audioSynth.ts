@@ -71,6 +71,42 @@ class GameAudioEngine {
     osc.stop(now + 0.065);
   }
 
+  public playSwimStroke(dt: number, speed: number, isSprinting: boolean) {
+    if (this.muted || speed < 0.4) {
+      this.stepTimer = 0;
+      return;
+    }
+    const interval = isSprinting ? 0.38 : 0.56;
+    this.stepTimer += dt;
+    if (this.stepTimer < interval) return;
+    this.stepTimer = 0;
+
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(340 + Math.random() * 120, now);
+    filter.Q.value = 1.6;
+
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(140, now);
+    osc.frequency.exponentialRampToValueAtTime(68, now + 0.16);
+
+    gain.gain.setValueAtTime(0.035, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.19);
+  }
+
   public updateEngineLoop(active: boolean, speedRatio: number) {
     if (this.muted || !active) {
       this.stopEngineLoop();
@@ -139,6 +175,29 @@ class GameAudioEngine {
       osc1.stop(now + offset + 0.13);
       osc2.stop(now + offset + 0.13);
     });
+  }
+
+  public playBoatHorn() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc1 = ctx.createOscillator();
+    const osc2 = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc1.type = 'sawtooth';
+    osc2.type = 'triangle';
+    osc1.frequency.setValueAtTime(146.83, now);
+    osc2.frequency.setValueAtTime(220.0, now);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.075, now + 0.04);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
+    osc1.connect(gain);
+    osc2.connect(gain);
+    gain.connect(ctx.destination);
+    osc1.start(now);
+    osc2.start(now);
+    osc1.stop(now + 0.58);
+    osc2.stop(now + 0.58);
   }
 
   public playCatMeow() {

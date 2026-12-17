@@ -12,35 +12,69 @@ import {
   createSandyShoreMoundAsset,
   DEFAULT_ASSET_PACK_OPTIONS,
 } from '../assets-pack/istanbulAssetPack';
+import { loadNormalizedLandmarkGlb } from '../assets-pack/landmarkGlbLoader';
 import { GpsCoordinate, MAP_CONFIG } from '../config/gameConfig';
 import { buildCivilEngineeredStreetNetwork } from './civilRoadNetwork';
 import {
   BridgeZone,
   createShorelineSdfTexture,
+  exactGroundHeightAt,
   findWaterShippingPoint,
   getActiveWaterPolygons,
+  getTerraPrinterLandmarks,
   groundHeightAt,
+  groundSlopeAt,
+  is3mfTerrainActive,
+  isInsideBoxCollider,
+  isNearRoadMaskAt,
+  isRoadMaskAt,
   isWaterAt,
   ISTANBUL_WATER_WGS84,
   latLngToWorld,
+  loadTerraPrinterDem,
+  ObstacleCollider,
+  probeShorelineEdge,
   pushOutOfWater,
   sampleLocalShorelinePoints,
+  sampleTerrainNormalAt,
+  sampleWaterCurrentAt,
+  set3mfGroundRaycaster,
   setActiveGeoContext,
   signedShoreDistanceAt,
+  surfaceKindAt,
   worldToLatLng,
   WorldPoint,
 } from './istanbulRealGeo';
+import {
+  HERO_LANDMARK_SPOTS,
+  loadTerra3mfColliders,
+  loadTerra3mfManifest,
+  Map3mfTileStreamer,
+  Terra3mfManifest,
+} from './map3mfLoader';
 
 export {
+  exactGroundHeightAt,
   findWaterShippingPoint,
   getActiveWaterPolygons,
   groundHeightAt,
+  groundSlopeAt,
+  is3mfTerrainActive,
+  isInsideBoxCollider,
+  isNearRoadMaskAt,
+  isRoadMaskAt,
   isWaterAt,
   latLngToWorld,
+  probeShorelineEdge,
   pushOutOfWater,
   sampleLocalShorelinePoints,
+  sampleTerrainNormalAt,
+  sampleWaterCurrentAt,
+  signedShoreDistanceAt,
+  surfaceKindAt,
   worldToLatLng,
 };
+export type { ObstacleCollider };
 
 export interface RoadSegment {
   id: string;
@@ -83,6 +117,8 @@ export interface IstanbulMapData {
   tramPath: WorldPoint[];
   simitCartCoords: Array<{ x: number; z: number; yaw: number }>;
   bridges: BridgeZone[];
+  is3mfWorld?: boolean;
+  terraManifest?: Terra3mfManifest;
 }
 
 const CURATED_GEO_ROADS: Array<{
@@ -352,9 +388,55 @@ export async function loadIstanbulMapData(
   center: GpsCoordinate = MAP_CONFIG.center,
   forceRefresh = false,
 ): Promise<IstanbulMapData> {
-  const baseData = generateCuratedIstanbulBlocks(center);
+  const [, terraManifest, terraColliderData] = await Promise.all([
+    loadTerraPrinterDem(),
+    loadTerra3mfManifest(),
+    loadTerra3mfColliders(),
+  ]);
+
+  // Keep world frame pinned to 3MF origin (41.0256, 28.9744) whenever TerraPrinter 3MF map is active
+  const mapOrigin = terraManifest ? MAP_CONFIG.center : center;
+  const baseData = generateCuratedIstanbulBlocks(mapOrigin);
+
+  const attach3mfMetadata = (data: IstanbulMapData): IstanbulMapData => {
+    if (!terraManifest) return data;
+    const gt = terraManifest.galataTower;
+    const copperSpot = HERO_LANDMARK_SPOTS.copperShop;
+    const endemSpot = HERO_LANDMARK_SPOTS.endemTvTower;
+    const mergedColliders = terraColliderData
+      ? [
+          ...terraColliderData.colliders.filter((c) => {
+            const cx = (c.minX + c.maxX) * 0.5;
+            const cz = (c.minZ + c.maxZ) * 0.5;
+            if (Math.hypot(cx - gt.x, cz - gt.z) < Math.max(17, gt.radiusM + 8)) return false;
+            if (Math.hypot(cx - copperSpot.x, cz - copperSpot.z) < copperSpot.clearRadiusM) return false;
+            if (Math.hypot(cx - endemSpot.x, cz - endemSpot.z) < endemSpot.clearRadiusM) return false;
+            // Keep Karaköy street spawn (+42, +277.8) clear of minor grid edge boxes
+            if (42 > c.minX - 4.5 && 42 < c.maxX + 4.5 && 277.8 > c.minZ - 4.5 && 277.8 < c.maxZ + 4.5) {
+              return false;
+            }
+            return true;
+          }),
+          {
+            minX: gt.x - gt.radiusM,
+            maxX: gt.x + gt.radiusM,
+            minZ: gt.z - gt.radiusM,
+            maxZ: gt.z + gt.radiusM,
+            maxY: gt.y + gt.heightM,
+          },
+        ]
+      : data.colliders;
+
+    return {
+      ...data,
+      colliders: mergedColliders,
+      is3mfWorld: true,
+      terraManifest,
+    };
+  };
+
   if (!MAP_CONFIG.useLiveOverpassApi) {
-    return baseData;
+    return attach3mfMetadata(baseData);
   }
 
   const cacheKey = `istanbul_osm_v3_${center.lat.toFixed(4)}_${center.lng.toFixed(4)}`;
@@ -382,7 +464,9 @@ export async function loadIstanbulMapData(
     }
   }
 
-  if (!json?.elements || json.elements.length === 0) return baseData;
+  if (!json?.elements || json.elements.length === 0) {
+    return attach3mfMetadata(baseData);
+  }
 
   const nodeMap = new Map<number, { lat: number; lng: number }>();
   const osmTreeCoords: WorldPoint[] = [];
@@ -528,9 +612,9 @@ export async function loadIstanbulMapData(
       ? latLngToWorld({ lat: 41.0230, lng: 28.9754 }, center)
       : pushOutOfWater(8, 10);
 
-    return {
+    return attach3mfMetadata({
       source: 'osm-overpass',
-      center,
+      center: mapOrigin,
       roads: osmRoads.length > 3 ? osmRoads : baseData.roads,
       buildings: osmBuildings,
       colliders,
@@ -546,14 +630,14 @@ export async function loadIstanbulMapData(
         { x: simitAnchor.x + 26, z: simitAnchor.z - 14, yaw: 0.6 },
       ],
       bridges,
-    };
+    });
   }
 
-  return baseData;
+  return attach3mfMetadata(baseData);
 }
 
 // ----------------------------------------------------------------------------
-// BUILD 3D REAL-MAP ISTANBUL ENVIRONMENT FROM ISTANBUL ASSET PACK
+// BUILD 3D REAL-MAP ISTANBUL ENVIRONMENT FROM ISTANBUL ASSET PACK OR 3MF TILES
 // ----------------------------------------------------------------------------
 export function buildIstanbulWorldMesh(
   mapData: IstanbulMapData,
@@ -565,13 +649,260 @@ export function buildIstanbulWorldMesh(
   const maxAniso = renderer.capabilities.getMaxAnisotropy();
   const mats = createIstanbulMaterialLibrary(maxAniso, assetOptions.wetnessIntensity);
 
-  // Store material disposer & coastal SDF map so GameEngine can update water waves per district
-  const shoreSdfTex = createShorelineSdfTexture(950);
+  // Store material disposer & coastal SDF map so GameEngine can update water waves across the map
+  const sdfExtent = mapData.is3mfWorld ? 3400 : 950;
+  const shoreSdfTex = createShorelineSdfTexture(sdfExtent);
   worldGroup.userData.shoreSdfTexture = shoreSdfTex;
+  worldGroup.userData.shoreHalfExtent = sdfExtent;
+
+  const propColliders: ObstacleCollider[] = [];
+  worldGroup.userData.propColliders = propColliders;
+
+  let tileStreamer: Map3mfTileStreamer | null = null;
+  if (mapData.is3mfWorld && mapData.terraManifest) {
+    tileStreamer = new Map3mfTileStreamer(mapData.terraManifest, mats, maxAniso);
+    worldGroup.userData.tileStreamer = tileStreamer;
+    set3mfGroundRaycaster((x, z, hintY) => tileStreamer!.sampleExactSurfaceY(x, z, hintY));
+    worldGroup.add(tileStreamer.root);
+
+    // Rebuild Galata Tower right on its exact excised 3MF footprint & hill elevation
+    const gt = mapData.terraManifest.galataTower;
+    const hillPlinth = new THREE.Mesh(
+      new THREE.CylinderGeometry(8.9, 10.6, 10.5, 24),
+      mats.galataMasonry,
+    );
+    hillPlinth.position.set(gt.x, gt.y - 4.6, gt.z);
+    hillPlinth.castShadow = true;
+    hillPlinth.receiveShadow = true;
+    worldGroup.add(hillPlinth);
+
+    const rebuiltTower = createGalataTowerAsset(mats);
+    rebuiltTower.position.set(gt.x, gt.y - 0.85, gt.z);
+    worldGroup.add(rebuiltTower);
+
+    tileStreamer.registerExternalSolidObject(hillPlinth);
+    tileStreamer.registerExternalSolidObject(rebuiltTower);
+    propColliders.push({
+      x: gt.x,
+      z: gt.z,
+      radius: Math.max(10.6, gt.radiusM + 1.2),
+      maxY: gt.y + gt.heightM,
+    });
+  } else {
+    set3mfGroundRaycaster(null);
+  }
+
+  const externalDisposers: Array<() => void> = [];
+  let worldDisposed = false;
+
   worldGroup.userData.disposeAssetPack = () => {
+    worldDisposed = true;
+    for (const d of externalDisposers) d();
+    set3mfGroundRaycaster(null);
+    tileStreamer?.dispose();
     mats.dispose();
     shoreSdfTex.dispose();
   };
+
+  if (mapData.is3mfWorld) {
+    // Keep bollards, benches & cafe tables strictly on road-free, flat 3MF quays & register colliders
+    const shorePoints = sampleLocalShorelinePoints(mapData.center, 580);
+    const bollardGeo = new THREE.CylinderGeometry(0.24, 0.32, 0.92, 10);
+    shorePoints.forEach((sp, idx) => {
+      if (
+        !isNearRoadMaskAt(sp.x, sp.z, 2.6) &&
+        !isInsideBoxCollider(sp.x, sp.z, mapData.colliders, 1.4) &&
+        groundSlopeAt(sp.x, sp.z) < 0.45
+      ) {
+        const sy = groundHeightAt(sp.x, sp.z);
+        const bollard = new THREE.Mesh(bollardGeo, mats.wroughtIron);
+        bollard.position.set(sp.x, sy + 0.45, sp.z);
+        bollard.castShadow = true;
+        worldGroup.add(bollard);
+        propColliders.push({ x: sp.x, z: sp.z, radius: 0.58, maxY: sy + 1.4 });
+      }
+
+      if (assetOptions.enableSidewalkProps && idx % 2 === 0) {
+        const bench = createParkBenchAsset(mats);
+        const bx = sp.x - Math.sin(sp.yawTowardWater) * 3.1;
+        const bz = sp.z - Math.cos(sp.yawTowardWater) * 3.1;
+        const cosY = Math.cos(sp.yawTowardWater);
+        const sinY = Math.sin(sp.yawTowardWater);
+        const endAx = bx + cosY * 1.2;
+        const endAz = bz - sinY * 1.2;
+        const endBx = bx - cosY * 1.2;
+        const endBz = bz + sinY * 1.2;
+        if (
+          !isWaterAt(bx, bz) &&
+          !isWaterAt(endAx, endAz) &&
+          !isWaterAt(endBx, endBz) &&
+          !isNearRoadMaskAt(bx, bz, 3.1) &&
+          !isRoadMaskAt(endAx, endAz) &&
+          !isRoadMaskAt(endBx, endBz) &&
+          !isInsideBoxCollider(bx, bz, mapData.colliders, 1.8) &&
+          groundSlopeAt(bx, bz) < 0.34
+        ) {
+          const by = groundHeightAt(bx, bz);
+          bench.position.set(bx, by, bz);
+          bench.rotation.y = sp.yawTowardWater;
+          worldGroup.add(bench);
+          propColliders.push({ x: bx, z: bz, radius: 1.48, maxY: by + 1.4 });
+        }
+      }
+    });
+
+    if (assetOptions.enableTeaCafes) {
+      mapData.cafeCoords.forEach((cc, idx) => {
+        if (
+          isWaterAt(cc.x, cc.z) ||
+          isNearRoadMaskAt(cc.x, cc.z, 3.2) ||
+          isInsideBoxCollider(cc.x, cc.z, mapData.colliders, 2.0) ||
+          groundSlopeAt(cc.x, cc.z) > 0.38
+        ) {
+          return;
+        }
+        const cafeGroup = createBosphorusTeaTableAsset(mats);
+        const cy = groundHeightAt(cc.x, cc.z);
+        cafeGroup.position.set(cc.x, cy, cc.z);
+        cafeGroup.rotation.y = idx * 0.8;
+        worldGroup.add(cafeGroup);
+        propColliders.push({ x: cc.x, z: cc.z, radius: 1.42, maxY: cy + 1.4 });
+      });
+    }
+
+    // Place Karakoy Ferry Terminal right on the actual 3MF shoreline edge seated cleanly at ground elevation
+    const pierShore = probeShorelineEdge(78, 350, 0, 1, 220);
+    const pierPos3mf = pierShore
+      ? { x: pierShore.landX, z: pierShore.landZ }
+      : pushOutOfWater(78, 438);
+    const pierY = Math.max(0.2, groundHeightAt(pierPos3mf.x, pierPos3mf.z) - 0.8);
+    const pier = createFerryTerminalAsset(mats);
+    pier.position.set(pierPos3mf.x, pierY, pierPos3mf.z);
+    pier.rotation.y = pierShore ? pierShore.yawTowardWater + Math.PI * 0.5 : 0.25;
+    worldGroup.add(pier);
+
+    for (const br of mapData.bridges) {
+      if (br.id === 'galata-bridge') {
+        const mx = (br.start.x + br.end.x) * 0.5;
+        const mz = (br.start.z + br.end.z) * 0.5;
+        const len = Math.hypot(br.end.x - br.start.x, br.end.z - br.start.z);
+        const gb = createGalataBridgeAsset(len, mats);
+        gb.position.set(mx, 0, mz);
+        gb.rotation.y = Math.atan2(br.end.x - br.start.x, br.end.z - br.start.z);
+        worldGroup.add(gb);
+      }
+    }
+
+    const bospBridgePos3mf = latLngToWorld({ lat: 41.0454, lng: 29.0338 }, mapData.center);
+    const bridge3mf = createBosphorusSuspensionBridgeAsset();
+    bridge3mf.position.set(
+      THREE.MathUtils.clamp(bospBridgePos3mf.x, -1800, 1800),
+      0,
+      THREE.MathUtils.clamp(bospBridgePos3mf.z, -1800, 1800),
+    );
+    bridge3mf.rotation.y = -0.58;
+    worldGroup.add(bridge3mf);
+
+    for (const lm of getTerraPrinterLandmarks()) {
+      if (lm.kind !== 'lighthouse') continue;
+      const lp = latLngToWorld({ lat: lm.lat, lng: lm.lng }, mapData.center);
+      if (Math.hypot(lp.x, lp.z) < 2200) {
+        const tower = new THREE.Group();
+        const base = new THREE.Mesh(
+          new THREE.CylinderGeometry(4.2, 5.1, 3.2, 12),
+          mats.promenadeStone,
+        );
+        base.position.y = 1.4;
+        const shaft = new THREE.Mesh(
+          new THREE.CylinderGeometry(1.3, 2.0, 14, 12),
+          mats.facades.limestone,
+        );
+        shaft.position.y = 9.5;
+        shaft.castShadow = true;
+        const lantern = new THREE.Mesh(
+          new THREE.CylinderGeometry(1.45, 1.45, 2.4, 10),
+          mats.warmBulb,
+        );
+        lantern.position.y = 17.6;
+        const roof = new THREE.Mesh(new THREE.ConeGeometry(1.9, 3.4, 10), mats.leadDome);
+        roof.position.y = 20.4;
+        tower.add(base, shaft, lantern, roof);
+        tower.position.set(lp.x, 0, lp.z);
+        worldGroup.add(tower);
+      }
+    }
+
+    // Place Antique Copper Shop GLB right near Karakoy spawn plaza on dedicated cleared lot (24m SW of spawn)
+    const copperPos = HERO_LANDMARK_SPOTS.copperShop;
+    void loadNormalizedLandmarkGlb('/assets/landmarks/copper_shop.glb', 8.8, 0.35)
+      .then((loaded) => {
+        if (worldDisposed) {
+          loaded.dispose();
+          return;
+        }
+        const cy = groundHeightAt(copperPos.x, copperPos.z);
+        const plinth = new THREE.Mesh(
+          new THREE.BoxGeometry(13.5, 4.2, 12.5),
+          mats.promenadeStone,
+        );
+        plinth.position.set(copperPos.x, cy - 2.05, copperPos.z);
+        plinth.rotation.y = 0.68;
+        plinth.receiveShadow = true;
+        worldGroup.add(plinth);
+
+        loaded.group.position.set(copperPos.x, cy, copperPos.z);
+        loaded.group.rotation.y = 0.68;
+        worldGroup.add(loaded.group);
+        tileStreamer?.registerExternalSolidObject(loaded.group);
+        propColliders.push({ x: copperPos.x, z: copperPos.z, radius: 5.2, maxY: cy + 10 });
+        externalDisposers.push(loaded.dispose);
+      })
+      .catch((err) => {
+        console.warn('Failed to load copper_shop.glb:', err);
+      });
+
+    // Place Endem TV Tower GLB on visible Beyoğlu / Cihangir hillside ridge overlooking Karaköy & Galata
+    const endemPos = HERO_LANDMARK_SPOTS.endemTvTower;
+    void loadNormalizedLandmarkGlb('/assets/landmarks/endem_tv_tower.glb', 168, 2.0)
+      .then((loaded) => {
+        if (worldDisposed) {
+          loaded.dispose();
+          return;
+        }
+        const ey = groundHeightAt(endemPos.x, endemPos.z);
+        const basePad = new THREE.Mesh(
+          new THREE.CylinderGeometry(14, 17, 10, 18),
+          mats.promenadeStone,
+        );
+        basePad.position.set(endemPos.x, ey - 4.2, endemPos.z);
+        basePad.receiveShadow = true;
+        worldGroup.add(basePad);
+
+        loaded.group.position.set(endemPos.x, ey, endemPos.z);
+        worldGroup.add(loaded.group);
+        tileStreamer?.registerExternalSolidObject(loaded.group);
+        propColliders.push({ x: endemPos.x, z: endemPos.z, radius: 11.5, maxY: ey + 170 });
+        externalDisposers.push(loaded.dispose);
+      })
+      .catch((err) => {
+        console.warn('Failed to load endem_tv_tower.glb:', err);
+      });
+
+    // Place iconic Istanbul mosques at verified waterfront / peninsula sites for skyline depth
+    for (const [mx, mz, yaw, scale] of [
+      [-125, 745, 0.15, 0.92], // Eminönü Yeni Camii across Galata Bridge
+      [255, 195, -0.45, 0.78], // Nusretiye / Tophane Mosque
+    ] as Array<[number, number, number, number]>) {
+      if (!isWaterAt(mx, mz)) {
+        const mq = createOttomanMosqueAsset(mats, scale);
+        mq.position.set(mx, Math.max(1.2, groundHeightAt(mx, mz) - 0.6), mz);
+        mq.rotation.y = yaw;
+        worldGroup.add(mq);
+      }
+    }
+
+    return worldGroup;
+  }
 
   // 1. High-Density Real-Elevation Terrain Mesh (1150m x 1150m, 270x270 quads) with 4K-Grade Sand & Earth Normal Maps
   const terrainSize = 1150;
@@ -681,6 +1012,7 @@ export function buildIstanbulWorldMesh(
     bollard.position.set(sp.x, sy + 0.45, sp.z);
     bollard.castShadow = true;
     worldGroup.add(bollard);
+    propColliders.push({ x: sp.x, z: sp.z, radius: 0.58, maxY: sy + 1.4 });
 
     // Scatter uniquely randomized coastal sand dunes where shoreline meets waves
     if (idx % 2 === 1) {
@@ -704,10 +1036,12 @@ export function buildIstanbulWorldMesh(
       const bench = createParkBenchAsset(mats);
       const bx = sp.x - Math.sin(sp.yawTowardWater) * 2.8;
       const bz = sp.z - Math.cos(sp.yawTowardWater) * 2.8;
-      if (!isWaterAt(bx, bz)) {
-        bench.position.set(bx, groundHeightAt(bx, bz), bz);
+      if (!isWaterAt(bx, bz) && !isInsideBoxCollider(bx, bz, mapData.colliders, 1.5)) {
+        const by = groundHeightAt(bx, bz);
+        bench.position.set(bx, by, bz);
         bench.rotation.y = sp.yawTowardWater;
         worldGroup.add(bench);
+        propColliders.push({ x: bx, z: bz, radius: 1.48, maxY: by + 1.4 });
       }
     }
   });
@@ -721,11 +1055,13 @@ export function buildIstanbulWorldMesh(
   // 7. Sidewalk Çay Café Tables at Real OSM `amenity=cafe` Locations
   if (assetOptions.enableTeaCafes) {
     mapData.cafeCoords.forEach((cc, idx) => {
-      if (isWaterAt(cc.x, cc.z)) return;
+      if (isWaterAt(cc.x, cc.z) || isInsideBoxCollider(cc.x, cc.z, mapData.colliders, 1.6)) return;
       const cafeGroup = createBosphorusTeaTableAsset(mats);
-      cafeGroup.position.set(cc.x, groundHeightAt(cc.x, cc.z), cc.z);
+      const cy = groundHeightAt(cc.x, cc.z);
+      cafeGroup.position.set(cc.x, cy, cc.z);
       cafeGroup.rotation.y = idx * 0.8;
       worldGroup.add(cafeGroup);
+      propColliders.push({ x: cc.x, z: cc.z, radius: 1.42, maxY: cy + 1.4 });
     });
   }
 
@@ -872,6 +1208,36 @@ export function buildIstanbulWorldMesh(
     bridgeMesh.position.set(220, 0, 560);
   }
   worldGroup.add(bridgeMesh);
+
+  // Place extracted TerraPrinter 3MF lighthouse / coastal beacons (e.g. Maiden's Tower / Sarayburnu Channel Beacon)
+  for (const lm of getTerraPrinterLandmarks()) {
+    if (lm.kind !== 'lighthouse') continue;
+    const lp = latLngToWorld({ lat: lm.lat, lng: lm.lng }, mapData.center);
+    if (Math.hypot(lp.x, lp.z) < 950) {
+      const tower = new THREE.Group();
+      const base = new THREE.Mesh(
+        new THREE.CylinderGeometry(4.2, 5.1, 3.2, 12),
+        mats.promenadeStone,
+      );
+      base.position.y = 1.4;
+      const shaft = new THREE.Mesh(
+        new THREE.CylinderGeometry(1.3, 2.0, 14, 12),
+        mats.facades.limestone,
+      );
+      shaft.position.y = 9.5;
+      shaft.castShadow = true;
+      const lantern = new THREE.Mesh(
+        new THREE.CylinderGeometry(1.45, 1.45, 2.4, 10),
+        mats.warmBulb,
+      );
+      lantern.position.y = 17.6;
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(1.9, 3.4, 10), mats.leadDome);
+      roof.position.y = 20.4;
+      tower.add(base, shaft, lantern, roof);
+      tower.position.set(lp.x, 0, lp.z);
+      worldGroup.add(tower);
+    }
+  }
 
   worldGroup.add(buildDistantSkylineSilhouettes());
 

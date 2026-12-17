@@ -408,12 +408,19 @@ export class CharacterRig {
     }
   }
 
-  public updateAnimation(dt: number, horizontalSpeed: number, isSprinting: boolean, inVehicle: boolean) {
+  public updateAnimation(
+    dt: number,
+    horizontalSpeed: number,
+    isSprinting: boolean,
+    inVehicle: boolean,
+    isSwimming = false,
+  ) {
     if (inVehicle) {
       this.root.visible = false;
       return;
     }
     this.root.visible = true;
+    this.contactShadow.visible = !isSwimming;
 
     if (this.activeGlbMode && this.mixer) {
       this.mixer.update(dt);
@@ -430,8 +437,62 @@ export class CharacterRig {
           this.glbActions.run.setEffectiveWeight(runWeight);
         }
       }
+      if (this.glbGroup) {
+        this.glbGroup.rotation.x = THREE.MathUtils.damp(
+          this.glbGroup.rotation.x,
+          isSwimming ? (horizontalSpeed > 0.35 ? 0.92 : 0.15) : 0,
+          8,
+          dt,
+        );
+      }
       return;
     }
+
+    // Swimming posture & arm/leg flutter strokes
+    if (isSwimming) {
+      const strokeRate = horizontalSpeed > 0.35 ? (isSprinting ? 9.5 : 6.4) : 2.6;
+      this.walkPhase += dt * strokeRate;
+      const forwardLean = horizontalSpeed > 0.35 ? 1.12 : 0.18;
+      this.stylizedGroup.rotation.x = THREE.MathUtils.damp(
+        this.stylizedGroup.rotation.x,
+        forwardLean,
+        8,
+        dt,
+      );
+      this.headGroup.rotation.x = THREE.MathUtils.damp(
+        this.headGroup.rotation.x,
+        horizontalSpeed > 0.35 ? -0.78 : -0.1,
+        8,
+        dt,
+      );
+
+      if (horizontalSpeed > 0.35) {
+        const stroke = Math.sin(this.walkPhase);
+        const flutter = Math.sin(this.walkPhase * 2.0) * 0.48;
+        this.leftArmPivot.rotation.x = -1.65 + stroke * 1.15;
+        this.rightArmPivot.rotation.x = -1.65 - stroke * 1.15;
+        this.leftArmPivot.rotation.z = -0.35;
+        this.rightArmPivot.rotation.z = 0.35;
+        this.leftLegPivot.rotation.x = flutter;
+        this.rightLegPivot.rotation.x = -flutter;
+      } else {
+        // Gentle treading water
+        const tread = Math.sin(this.walkPhase) * 0.32;
+        this.leftArmPivot.rotation.x = -0.5 + tread * 0.6;
+        this.rightArmPivot.rotation.x = -0.5 - tread * 0.6;
+        this.leftArmPivot.rotation.z = -0.55 - Math.cos(this.walkPhase) * 0.2;
+        this.rightArmPivot.rotation.z = 0.55 + Math.cos(this.walkPhase) * 0.2;
+        this.leftLegPivot.rotation.x = tread;
+        this.rightLegPivot.rotation.x = -tread;
+      }
+      return;
+    }
+
+    // Reset swim tilt smoothly back to upright ground posture
+    this.stylizedGroup.rotation.x = THREE.MathUtils.damp(this.stylizedGroup.rotation.x, 0, 10, dt);
+    this.headGroup.rotation.x = THREE.MathUtils.damp(this.headGroup.rotation.x, 0, 10, dt);
+    this.leftArmPivot.rotation.z = THREE.MathUtils.damp(this.leftArmPivot.rotation.z, 0, 10, dt);
+    this.rightArmPivot.rotation.z = THREE.MathUtils.damp(this.rightArmPivot.rotation.z, 0, 10, dt);
 
     // Procedural articulated walk/run/idle gait for stylized rig
     const moveFactor = THREE.MathUtils.clamp(horizontalSpeed / 5.5, 0, 1.4);

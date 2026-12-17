@@ -1,0 +1,10 @@
+{
+  "width": 1024,
+  "height": 844,
+  "minLat": 40.9742,
+  "maxLat": 41.06706,
+  "minLng": 28.91996,
+  "maxLng": 29.06811,
+  "worldSpaceY": true,
+  "landmarks": []
+}

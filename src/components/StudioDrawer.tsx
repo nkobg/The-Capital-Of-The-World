@@ -440,8 +440,8 @@ export function StudioDrawer({
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <div>
-                  <div className="text-sm font-medium text-stone-200">Golden Hour Bloom</div>
-                  <div className="text-xs text-stone-400">UnrealBloomPass sunlight &amp; lanterns</div>
+                  <div className="text-sm font-medium text-stone-200">Optional Lens Bloom</div>
+                  <div className="text-xs text-stone-400">Off by default for crisp natural lighting</div>
                 </div>
                 <button
                   type="button"
@@ -464,8 +464,8 @@ export function StudioDrawer({
                 </div>
                 <input
                   type="range"
-                  min={0.1}
-                  max={1.2}
+                  min={0}
+                  max={0.8}
                   step={0.05}
                   value={graphics.bloomStrength}
                   onChange={(e) =>

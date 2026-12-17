@@ -1,11 +1,22 @@
 import * as THREE from 'three';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import {
+  CatCoatVariant,
+  createCatCoatPbrMaps,
   createGalataLeadRoofPbrMaps,
   createGalataMasonryPbrMaps,
   createUltraSandPbrMaps,
   createUltraTerrainPbrMaps,
 } from './pbrTextureForge';
+
+export type { CatCoatVariant } from './pbrTextureForge';
+
+export const CAT_COAT_PACKAGES: CatCoatVariant[] = [
+  'tabby-grey',
+  'ginger-tabby',
+  'calico',
+  'tuxedo',
+];
 
 export interface AssetPackOptions {
   enableSidewalkProps: boolean;
@@ -133,7 +144,29 @@ export const ISTANBUL_ASSET_PACK_CATALOG: AssetPackCatalogEntry[] = [
     dimensionsM: '7.5m × 7.5m × 1.8m',
     description: 'Wind-rippled coastal sand bank with layered sedimentary grain and smooth shoreline stones.',
   },
+  {
+    id: 'stray-cat',
+    name: 'Istanbul Street Cats (3D GLB)',
+    trName: 'Karaköy Kedileri',
+    category: 'Street Prop',
+    partsCount: 4,
+    dimensionsM: '0.22m × 0.62m × 0.45m',
+    description: 'Rigged skeletal walking cat (4 fur coat packages), sleeping quay cat scan & lounging 3D scan.',
+  },
 ];
+
+export interface CatCoatMaterialSet {
+  label: string;
+  bodyMat: THREE.MeshStandardMaterial;
+  headMat: THREE.MeshStandardMaterial;
+  earOuterMat: THREE.MeshStandardMaterial;
+  sockMat: THREE.MeshStandardMaterial;
+  innerEarMat: THREE.MeshStandardMaterial;
+  noseMat: THREE.MeshStandardMaterial;
+  eyeMat: THREE.MeshStandardMaterial;
+  whiskerMat: THREE.MeshStandardMaterial;
+  tailTipMat: THREE.MeshStandardMaterial;
+}
 
 export interface IstanbulMaterialLibrary {
   cobbleRoad: THREE.MeshPhysicalMaterial;
@@ -162,6 +195,16 @@ export interface IstanbulMaterialLibrary {
   wroughtIron: THREE.MeshStandardMaterial;
   teakWood: THREE.MeshStandardMaterial;
   warmBulb: THREE.MeshStandardMaterial;
+  roadTextures: {
+    cobbleBase: THREE.Texture;
+    cobbleNormal: THREE.Texture;
+    cobbleRoughness: THREE.Texture;
+    tramBase: THREE.Texture;
+    tramNormal: THREE.Texture;
+    lowRoadBase: THREE.Texture;
+    lowRoadNormal: THREE.Texture;
+  };
+  catCoats: Record<CatCoatVariant, CatCoatMaterialSet>;
   textures: THREE.Texture[];
   dispose: () => void;
 }
@@ -956,43 +999,62 @@ export function createIstanbulMaterialLibrary(
     track(f.bumpMap);
   }
 
+  const texLoader = new THREE.TextureLoader();
+  const loadRoadTex = (url: string, isColor: boolean, repeatX = 1, repeatY = 1): THREE.Texture => {
+    const tex = texLoader.load(url);
+    tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(repeatX, repeatY);
+    tex.anisotropy = maxAniso;
+    return track(tex);
+  };
+
+  const roadTextures = {
+    cobbleBase: loadRoadTex('/assets/textures/roads/cobblestoneroad_basecolor.jpg', true, 1, 1),
+    cobbleNormal: loadRoadTex('/assets/textures/roads/cobblestoneroad_normal.jpg', false, 1, 1),
+    cobbleRoughness: loadRoadTex('/assets/textures/roads/cobblestoneroad_roughness.jpg', false, 1, 1),
+    tramBase: loadRoadTex('/assets/textures/roads/tram_zemin_base.png', true, 1, 1),
+    tramNormal: loadRoadTex('/assets/textures/roads/tram_zemin_norm.png', false, 1, 1),
+    lowRoadBase: loadRoadTex('/assets/textures/roads/low_road_base.jpg', true, 1, 1),
+    lowRoadNormal: loadRoadTex('/assets/textures/roads/low_road_norm.png', false, 1, 1),
+  };
+
   const cobbleRoad = new THREE.MeshPhysicalMaterial({
-    map: cobblePbr.map,
-    bumpMap: cobblePbr.bumpMap,
-    bumpScale: 0.08,
-    roughnessMap: cobblePbr.roughnessMap,
-    roughness: 1.0,
-    metalness: 0.06,
-    clearcoat: 0.15 + wetness * 0.55,
-    clearcoatRoughness: 0.18,
-    envMapIntensity: 1.1 + wetness * 0.5,
+    map: loadRoadTex('/assets/textures/roads/cobblestoneroad_basecolor.jpg', true, 3, 16),
+    normalMap: loadRoadTex('/assets/textures/roads/cobblestoneroad_normal.jpg', false, 3, 16),
+    normalScale: new THREE.Vector2(1.1, 1.1),
+    roughnessMap: loadRoadTex('/assets/textures/roads/cobblestoneroad_roughness.jpg', false, 3, 16),
+    roughness: 0.92,
+    metalness: 0.05,
+    clearcoat: 0.08 + wetness * 0.28,
+    clearcoatRoughness: 0.24,
+    envMapIntensity: 0.95,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
 
   const promenadeStone = new THREE.MeshPhysicalMaterial({
-    map: promPbr.map,
-    bumpMap: promPbr.bumpMap,
-    bumpScale: 0.06,
-    roughnessMap: promPbr.roughnessMap,
-    roughness: 1.0,
-    metalness: 0.05,
-    clearcoat: 0.15 + wetness * 0.65,
-    clearcoatRoughness: 0.14,
-    envMapIntensity: 1.15 + wetness * 0.6,
+    map: loadRoadTex('/assets/textures/roads/tram_zemin_base.png', true, 4, 20),
+    normalMap: loadRoadTex('/assets/textures/roads/tram_zemin_norm.png', false, 4, 20),
+    normalScale: new THREE.Vector2(0.95, 0.95),
+    roughness: 0.88 - wetness * 0.12,
+    metalness: 0.04,
+    clearcoat: 0.08 + wetness * 0.25,
+    clearcoatRoughness: 0.22,
+    envMapIntensity: 0.95,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
 
   const tramPaving = new THREE.MeshPhysicalMaterial({
-    map: cobblePbr.map,
-    color: '#9c7868',
-    bumpMap: cobblePbr.bumpMap,
-    bumpScale: 0.06,
-    roughness: 0.58 - wetness * 0.15,
-    clearcoat: wetness * 0.38,
+    map: loadRoadTex('/assets/textures/roads/tram_zemin_base.png', true, 3, 16),
+    normalMap: loadRoadTex('/assets/textures/roads/tram_zemin_norm.png', false, 3, 16),
+    normalScale: new THREE.Vector2(1.0, 1.0),
+    roughness: 0.72 - wetness * 0.14,
+    clearcoat: wetness * 0.22,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
@@ -1005,24 +1067,23 @@ export function createIstanbulMaterialLibrary(
     roughnessMap: asphaltPbr.roughnessMap,
     roughness: 1.0,
     metalness: 0.05,
-    clearcoat: 0.08 + wetness * 0.42,
-    clearcoatRoughness: 0.24,
-    envMapIntensity: 0.9 + wetness * 0.45,
+    clearcoat: 0.08 + wetness * 0.28,
+    clearcoatRoughness: 0.26,
+    envMapIntensity: 0.85,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
 
   const unmarkedAsphaltRoad = new THREE.MeshPhysicalMaterial({
-    map: unmarkedAsphaltPbr.map,
-    bumpMap: unmarkedAsphaltPbr.bumpMap,
-    bumpScale: 0.045,
-    roughnessMap: unmarkedAsphaltPbr.roughnessMap,
-    roughness: 1.0,
+    map: loadRoadTex('/assets/textures/roads/low_road_base.jpg', true, 4, 4),
+    normalMap: loadRoadTex('/assets/textures/roads/low_road_norm.png', false, 4, 4),
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    roughness: 0.86,
     metalness: 0.05,
-    clearcoat: 0.08 + wetness * 0.42,
-    clearcoatRoughness: 0.24,
-    envMapIntensity: 0.9 + wetness * 0.45,
+    clearcoat: 0.06 + wetness * 0.22,
+    clearcoatRoughness: 0.28,
+    envMapIntensity: 0.85,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
@@ -1301,10 +1362,105 @@ export function createIstanbulMaterialLibrary(
   });
   const teakWood = new THREE.MeshStandardMaterial({ color: '#6b4226', roughness: 0.74 });
   const warmBulb = new THREE.MeshStandardMaterial({
-    color: '#ffefc2',
-    emissive: '#ffaa3b',
-    emissiveIntensity: 2.4,
+    color: '#efe7d2',
+    emissive: '#8f6c38',
+    emissiveIntensity: 0.12,
+    roughness: 0.35,
   });
+
+  const coatMeta: Record<
+    CatCoatVariant,
+    { label: string; earOuter: string; sock: string; nose: string; tailTip: string }
+  > = {
+    'tabby-grey': {
+      label: 'Silver-Grey Mackerel Tabby',
+      earOuter: '#4c4943',
+      sock: '#f3f1eb',
+      nose: '#eb9c9e',
+      tailTip: '#2f2d2a',
+    },
+    'ginger-tabby': {
+      label: 'Ginger Sarman Tabby',
+      earOuter: '#b85a21',
+      sock: '#fbf4e6',
+      nose: '#ef9e8e',
+      tailTip: '#943c12',
+    },
+    calico: {
+      label: 'Istanbul Tricolour Calico',
+      earOuter: '#d46322',
+      sock: '#f7f4ec',
+      nose: '#f0a2a6',
+      tailTip: '#262322',
+    },
+    tuxedo: {
+      label: 'Midnight Tuxedo & Snow',
+      earOuter: '#202226',
+      sock: '#f5f6f7',
+      nose: '#4c4448',
+      tailTip: '#f5f6f7',
+    },
+  };
+
+  const innerEarMat = new THREE.MeshStandardMaterial({ color: '#e6a6aa', roughness: 0.85 });
+  const whiskerMat = new THREE.MeshStandardMaterial({
+    color: '#fafaf9',
+    roughness: 0.4,
+    transparent: true,
+    opacity: 0.85,
+  });
+
+  const catCoats = {} as Record<CatCoatVariant, CatCoatMaterialSet>;
+  for (const variant of CAT_COAT_PACKAGES) {
+    const maps = createCatCoatPbrMaps(variant, maxAniso);
+    track(maps.bodyMap);
+    track(maps.headMap);
+    track(maps.furBumpMap);
+    track(maps.eyeMap);
+
+    const meta = coatMeta[variant];
+    catCoats[variant] = {
+      label: meta.label,
+      bodyMat: new THREE.MeshStandardMaterial({
+        map: maps.bodyMap,
+        bumpMap: maps.furBumpMap,
+        bumpScale: 0.012,
+        roughness: 0.84,
+        metalness: 0.02,
+      }),
+      headMat: new THREE.MeshStandardMaterial({
+        map: maps.headMap,
+        bumpMap: maps.furBumpMap,
+        bumpScale: 0.01,
+        roughness: 0.84,
+        metalness: 0.02,
+      }),
+      earOuterMat: new THREE.MeshStandardMaterial({
+        color: meta.earOuter,
+        bumpMap: maps.furBumpMap,
+        bumpScale: 0.01,
+        roughness: 0.85,
+      }),
+      sockMat: new THREE.MeshStandardMaterial({
+        color: meta.sock,
+        bumpMap: maps.furBumpMap,
+        bumpScale: 0.008,
+        roughness: 0.82,
+      }),
+      innerEarMat,
+      noseMat: new THREE.MeshStandardMaterial({ color: meta.nose, roughness: 0.36 }),
+      eyeMat: new THREE.MeshStandardMaterial({
+        map: maps.eyeMap,
+        roughness: 0.14,
+        metalness: 0.08,
+        emissive: '#ffffff',
+        emissiveMap: maps.eyeMap,
+        emissiveIntensity: 0.16,
+      }),
+      whiskerMat,
+      tailTipMat: new THREE.MeshStandardMaterial({ color: meta.tailTip, roughness: 0.84 }),
+    };
+  }
 
   const dispose = () => {
     textures.forEach((t) => t.dispose());
@@ -1334,6 +1490,17 @@ export function createIstanbulMaterialLibrary(
     wroughtIron.dispose();
     teakWood.dispose();
     warmBulb.dispose();
+    innerEarMat.dispose();
+    whiskerMat.dispose();
+    for (const c of Object.values(catCoats)) {
+      c.bodyMat.dispose();
+      c.headMat.dispose();
+      c.earOuterMat.dispose();
+      c.sockMat.dispose();
+      c.noseMat.dispose();
+      c.eyeMat.dispose();
+      c.tailTipMat.dispose();
+    }
   };
 
   return {
@@ -1363,6 +1530,8 @@ export function createIstanbulMaterialLibrary(
     wroughtIron,
     teakWood,
     warmBulb,
+    roadTextures,
+    catCoats,
     textures,
     dispose,
   };
@@ -1384,19 +1553,15 @@ export function createGalataTowerAsset(mats: IstanbulMaterialLibrary): THREE.Gro
 
   const limestoneMat = new THREE.MeshStandardMaterial({ color: '#c4b8a6', roughness: 0.82, metalness: 0.04 });
   const recessGlassMat = new THREE.MeshStandardMaterial({
-    color: '#20262b',
-    roughness: 0.25,
+    color: '#1b262d',
+    roughness: 0.16,
     metalness: 0.35,
-    emissive: '#945b20',
-    emissiveIntensity: 0.28,
   });
   const darkMasonryTrim = new THREE.MeshStandardMaterial({ color: '#6b6359', roughness: 0.9, metalness: 0.04 });
   const goldMat = new THREE.MeshStandardMaterial({
-    color: '#f2c14e',
-    roughness: 0.22,
+    color: '#e5b84b',
+    roughness: 0.24,
     metalness: 0.92,
-    emissive: '#a67412',
-    emissiveIntensity: 0.32,
   });
 
   // Stepped polygonal plinth
@@ -1801,8 +1966,8 @@ export function createSimitCartAsset(mats: IstanbulMaterialLibrary): THREE.Group
   const chestnutMat = new THREE.MeshStandardMaterial({ color: '#452312', roughness: 0.62 });
   const emberMat = new THREE.MeshStandardMaterial({
     color: '#2b120c',
-    emissive: '#ff5216',
-    emissiveIntensity: 1.45,
+    emissive: '#9c2d0c',
+    emissiveIntensity: 0.35,
   });
   const paperMat = new THREE.MeshStandardMaterial({ color: '#d4b483', roughness: 0.85 });
 
@@ -2086,14 +2251,16 @@ export function createIstanbulTaxiAsset(mats: IstanbulMaterialLibrary): {
     metalness: 0.85,
   });
   const taillightMat = new THREE.MeshStandardMaterial({
-    color: '#ff3b30',
-    emissive: '#ff2b1f',
-    emissiveIntensity: 1.9,
+    color: '#b8251e',
+    emissive: '#6e110c',
+    emissiveIntensity: 0.28,
+    roughness: 0.25,
   });
   const taxiSignMat = new THREE.MeshStandardMaterial({
-    color: '#ffe596',
-    emissive: '#ffb82e',
-    emissiveIntensity: 1.6,
+    color: '#f5d47a',
+    emissive: '#9e7018',
+    emissiveIntensity: 0.22,
+    roughness: 0.35,
   });
 
   const lowerBody = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.64, 4.35), yellowPaint);
@@ -2352,9 +2519,9 @@ export function createTrafficSignalPoleAsset(mats: IstanbulMaterialLibrary): THR
   const g = new THREE.Group();
   g.name = 'TrafficSignalMast';
   const steelMat = new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.38, metalness: 0.72 });
-  const redHead = new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#dc2626', emissiveIntensity: 1.5 });
-  const greenHead = new THREE.MeshStandardMaterial({ color: '#22c55e', emissive: '#16a34a', emissiveIntensity: 1.6 });
-  const amberHead = new THREE.MeshStandardMaterial({ color: '#f59e0b', emissive: '#d97706', emissiveIntensity: 1.4 });
+  const redHead = new THREE.MeshStandardMaterial({ color: '#c42b2b', emissive: '#661111', emissiveIntensity: 0.28, roughness: 0.28 });
+  const greenHead = new THREE.MeshStandardMaterial({ color: '#22a352', emissive: '#0c4f24', emissiveIntensity: 0.3, roughness: 0.28 });
+  const amberHead = new THREE.MeshStandardMaterial({ color: '#d98c16', emissive: '#6b3e06', emissiveIntensity: 0.25, roughness: 0.28 });
 
   const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, 5.4, 12), steelMat);
   mast.position.y = 2.7;
@@ -2486,6 +2653,247 @@ export function createSandyShoreMoundAsset(mats: IstanbulMaterialLibrary, seed =
   return g;
 }
 
+function buildCatTorsoGeometry(): THREE.BufferGeometry {
+  // Anatomical spline cross-sections along +Z (rump -> hip -> tucked waist -> chest -> neck)
+  const rings: Array<[number, number, number, number]> = [
+    [-0.225, 0.245, 0.020, 0.020],
+    [-0.195, 0.258, 0.068, 0.064],
+    [-0.125, 0.270, 0.094, 0.078],
+    [-0.025, 0.265, 0.090, 0.074],
+    [0.070, 0.270, 0.104, 0.082],
+    [0.150, 0.282, 0.096, 0.080],
+    [0.205, 0.312, 0.074, 0.066],
+    [0.228, 0.342, 0.052, 0.050],
+    [0.236, 0.355, 0.020, 0.020],
+  ];
+
+  const radialSegs = 20;
+  const stride = radialSegs + 1;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let r = 0; r < rings.length; r++) {
+    const [z, cy, rY, rX] = rings[r];
+    const v = r / (rings.length - 1);
+    for (let c = 0; c <= radialSegs; c++) {
+      const u = c / radialSegs;
+      const phi = u * Math.PI * 2;
+      const x = Math.sin(phi) * rX;
+      const y = cy - Math.cos(phi) * rY;
+      positions.push(x, y, z);
+      uvs.push(u, v);
+    }
+  }
+
+  for (let r = 0; r < rings.length - 1; r++) {
+    for (let c = 0; c < radialSegs; c++) {
+      const a = r * stride + c;
+      const b = r * stride + (c + 1);
+      const cV = (r + 1) * stride + c;
+      const dV = (r + 1) * stride + (c + 1);
+      indices.push(a, b, cV, b, dV, cV);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Photorealistic Istanbul Shorthair Cat matching `images_40cb5e96.jpg` proportions:
+ * Lofted ribcage/haunches, white chest bib, articulated forelegs & booted hindlegs,
+ * S-curved high tail, sculpted cheeks/muzzle, pink inner ears, slit-pupil almond eyes & whiskers.
+ */
+export function createIstanbulCatAsset(
+  mats: IstanbulMaterialLibrary,
+  variant: CatCoatVariant = 'tabby-grey',
+): {
+  group: THREE.Group;
+  head: THREE.Group;
+  tail: THREE.Group;
+  legs: THREE.Object3D[];
+} {
+  const coat = mats.catCoats[variant] ?? mats.catCoats['tabby-grey'];
+  const group = new THREE.Group();
+  group.name = `IstanbulCat_${variant}`;
+
+  // 1. Sculpted Lofted Body & Chest Bib
+  const torso = new THREE.Mesh(buildCatTorsoGeometry(), coat.bodyMat);
+  torso.castShadow = true;
+  torso.receiveShadow = true;
+  group.add(torso);
+
+  // Subtle fluffy chest bib tuft at breastbone
+  const bibTuft = new THREE.Mesh(new THREE.SphereGeometry(0.068, 14, 12), coat.sockMat);
+  bibTuft.scale.set(0.95, 1.18, 0.72);
+  bibTuft.position.set(0, 0.25, 0.175);
+  bibTuft.castShadow = true;
+  group.add(bibTuft);
+
+  // 2. Articulated Front & Back Legs with White Socks & Sculpted Paws (Forward = +Z)
+  const legs: THREE.Object3D[] = [];
+
+  for (const side of [-1, 1]) {
+    // Foreleg assembly (shoulder at y=0.255)
+    const forePivot = new THREE.Group();
+    forePivot.position.set(side * 0.062, 0.255, 0.135);
+
+    const upperArm = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.027, 0.115, 12), coat.bodyMat);
+    upperArm.position.set(0, -0.055, -0.008);
+    upperArm.rotation.x = 0.14;
+    upperArm.castShadow = true;
+
+    const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.027, 0.022, 0.105, 12), coat.bodyMat);
+    forearm.position.set(0, -0.145, 0.0);
+    forearm.castShadow = true;
+
+    const wristSock = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.021, 0.058, 12), coat.sockMat);
+    wristSock.position.set(0, -0.214, 0.004);
+    wristSock.castShadow = true;
+
+    const frontPaw = new THREE.Mesh(new THREE.SphereGeometry(0.027, 10, 8), coat.sockMat);
+    frontPaw.scale.set(0.96, 0.62, 1.38);
+    frontPaw.position.set(0, -0.239, 0.020);
+    frontPaw.castShadow = true;
+
+    forePivot.add(upperArm, forearm, wristSock, frontPaw);
+    group.add(forePivot);
+    legs.push(forePivot);
+  }
+
+  for (const side of [-1, 1]) {
+    // Hindleg assembly (hip at y=0.265)
+    const hindPivot = new THREE.Group();
+    hindPivot.position.set(side * 0.068, 0.265, -0.145);
+
+    const thigh = new THREE.Mesh(new THREE.SphereGeometry(0.058, 14, 12), coat.bodyMat);
+    thigh.scale.set(0.68, 1.18, 1.05);
+    thigh.position.set(0, -0.045, 0.012);
+    thigh.castShadow = true;
+
+    const crus = new THREE.Mesh(new THREE.CylinderGeometry(0.031, 0.022, 0.11, 12), coat.bodyMat);
+    crus.position.set(0, -0.11, -0.022);
+    crus.rotation.x = 0.44;
+    crus.castShadow = true;
+
+    // Signature tall white rear sock/boot like reference image
+    const hindBoot = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.020, 0.118, 12), coat.sockMat);
+    hindBoot.position.set(0, -0.195, -0.022);
+    hindBoot.rotation.x = -0.24;
+    hindBoot.castShadow = true;
+
+    const hindPaw = new THREE.Mesh(new THREE.SphereGeometry(0.028, 10, 8), coat.sockMat);
+    hindPaw.scale.set(0.95, 0.60, 1.45);
+    hindPaw.position.set(0, -0.248, 0.012);
+    hindPaw.castShadow = true;
+
+    hindPivot.add(thigh, crus, hindBoot, hindPaw);
+    group.add(hindPivot);
+    legs.push(hindPivot);
+  }
+
+  // 3. Sculpted Head, Forehead Tabby Stripes, Eyes, Pink Ears & Whiskers
+  const head = new THREE.Group();
+  head.position.set(0, 0.365, 0.238);
+
+  const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.088, 18, 16), coat.headMat);
+  cranium.scale.set(1.04, 0.90, 1.04);
+  cranium.rotation.y = -Math.PI / 2;
+  cranium.castShadow = true;
+  head.add(cranium);
+
+  // Twin rounded white whisker muzzle pads + chin
+  for (const side of [-1, 1]) {
+    const pad = new THREE.Mesh(new THREE.SphereGeometry(0.026, 10, 8), coat.sockMat);
+    pad.scale.set(1.05, 0.85, 1.15);
+    pad.position.set(side * 0.021, -0.022, 0.078);
+    head.add(pad);
+  }
+  const chin = new THREE.Mesh(new THREE.SphereGeometry(0.024, 10, 8), coat.sockMat);
+  chin.scale.set(1.15, 0.65, 1.0);
+  chin.position.set(0, -0.042, 0.068);
+  head.add(chin);
+
+  // Rose-pink nose leather
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.013, 0.014, 3), coat.noseMat);
+  nose.rotation.x = Math.PI * 0.56;
+  nose.rotation.z = Math.PI;
+  nose.position.set(0, -0.008, 0.104);
+  head.add(nose);
+
+  // Glossy slit-pupil feline almond eyes & pointed pink-lined ears
+  const earOuterGeo = new THREE.ConeGeometry(0.037, 0.082, 4);
+  const earInnerGeo = new THREE.ConeGeometry(0.022, 0.056, 3);
+  const whiskerGeo = new THREE.CylinderGeometry(0.0008, 0.0003, 0.095, 4);
+
+  for (const side of [-1, 1]) {
+    // Eye
+    const eyePivot = new THREE.Group();
+    eyePivot.position.set(side * 0.036, 0.017, 0.074);
+    eyePivot.rotation.set(0, side * 0.30, side * 0.14);
+    const eyeball = new THREE.Mesh(new THREE.SphereGeometry(0.0175, 14, 12), coat.eyeMat);
+    eyeball.scale.set(1.15, 0.92, 0.58);
+    eyeball.rotation.y = -Math.PI / 2;
+    eyePivot.add(eyeball);
+    head.add(eyePivot);
+
+    // Sculpted Ear
+    const ear = new THREE.Group();
+    ear.position.set(side * 0.050, 0.072, -0.004);
+    ear.rotation.set(0.18, side * 0.14, -side * 0.25);
+
+    const earOuter = new THREE.Mesh(earOuterGeo, coat.earOuterMat);
+    earOuter.scale.set(1.0, 1.0, 0.54);
+    earOuter.rotation.y = Math.PI / 4;
+    earOuter.castShadow = true;
+
+    const earInner = new THREE.Mesh(earInnerGeo, coat.innerEarMat);
+    earInner.scale.set(1.0, 1.0, 0.35);
+    earInner.position.set(0, -0.004, 0.010);
+    ear.add(earOuter, earInner);
+    head.add(ear);
+
+    // 5 crisp translucent white whiskers per cheek
+    for (let w = 0; w < 5; w++) {
+      const whisker = new THREE.Mesh(whiskerGeo, coat.whiskerMat);
+      const fanY = (w - 2) * 0.14;
+      whisker.position.set(side * 0.062, -0.022 + (w - 2) * 0.005, 0.080 - Math.abs(w - 2) * 0.004);
+      whisker.rotation.z = Math.PI / 2 + side * (0.14 + fanY * 0.4);
+      whisker.rotation.y = side * (-0.28 + fanY * 0.22);
+      head.add(whisker);
+    }
+  }
+  group.add(head);
+
+  // 4. Upright Proudly Curved Tail (`TubeGeometry` along greeting S-curve)
+  const tail = new THREE.Group();
+  tail.position.set(0, 0.268, -0.205);
+
+  const tailCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(0, 0.055, -0.068),
+    new THREE.Vector3(0, 0.165, -0.098),
+    new THREE.Vector3(0, 0.285, -0.092),
+    new THREE.Vector3(0, 0.355, -0.072),
+  ]);
+  const tailTube = new THREE.Mesh(new THREE.TubeGeometry(tailCurve, 18, 0.024, 10, false), coat.bodyMat);
+  tailTube.castShadow = true;
+
+  const tailTip = new THREE.Mesh(new THREE.SphereGeometry(0.024, 10, 8), coat.tailTipMat);
+  tailTip.position.set(0, 0.355, -0.072);
+  tailTip.castShadow = true;
+
+  tail.add(tailTube, tailTip);
+  group.add(tail);
+
+  return { group, head, tail, legs };
+}
+
 // ----------------------------------------------------------------------------
 // RUNTIME .GLB EXPORT FROM THE ISTANBUL ASSET PACKAGE
 // ----------------------------------------------------------------------------
@@ -2524,6 +2932,15 @@ export async function exportAssetPackEntryToGlb(assetId: string): Promise<Blob> 
     case 'sandy-shore-mound':
       targetGroup = createSandyShoreMoundAsset(mats);
       break;
+    case 'stray-cat': {
+      const resp = await fetch('/assets/cats/cat_walk.glb');
+      if (resp.ok) {
+        mats.dispose();
+        return await resp.blob();
+      }
+      targetGroup = createIstanbulCatAsset(mats, 'tabby-grey').group;
+      break;
+    }
     case 'park-bench':
     default:
       targetGroup = createParkBenchAsset(mats);

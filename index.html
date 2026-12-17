@@ -2,11 +2,38 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <script>
+      (function () {
+        try {
+          var wDesc = Object.getOwnPropertyDescriptor(window, 'fetch');
+          var pDesc =
+            typeof Window !== 'undefined' && Window.prototype
+              ? Object.getOwnPropertyDescriptor(Window.prototype, 'fetch')
+              : null;
+          if (
+            (wDesc && wDesc.get && !wDesc.set && wDesc.configurable !== false) ||
+            (!wDesc && pDesc && pDesc.get && !pDesc.set)
+          ) {
+            var currentFetch = window.fetch.bind(window);
+            Object.defineProperty(window, 'fetch', {
+              configurable: true,
+              enumerable: true,
+              get: function () {
+                return currentFetch;
+              },
+              set: function (fn) {
+                currentFetch = fn;
+              },
+            });
+          }
+        } catch (_e) {}
+      })();
+    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <title>Istanbul Golden Hour — 3D Open World</title>
-    <meta name="description" content="Modular 3D WebGL2 open-world game set in real-world Karaköy & Galata, Istanbul." />
-    <meta property="og:title" content="Istanbul Golden Hour — 3D Open World" />
-    <meta property="og:description" content="Modular 3D WebGL2 open-world game set in real-world Karaköy & Galata, Istanbul." />
+    <title>The Capital Of The World</title>
+    <meta name="description" content="The Capital Of The World — 3D open-world game set in real-world Istanbul." />
+    <meta property="og:title" content="The Capital Of The World" />
+    <meta property="og:description" content="The Capital Of The World — 3D open-world game set in real-world Istanbul." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
